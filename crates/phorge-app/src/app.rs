@@ -424,6 +424,7 @@ impl PhorgeApp {
                 self.tasks_tx.clone(),
                 self.settings.php.executable.clone(),
                 path.clone(),
+                self.interp(),
             );
         }
         // Editing the config inside the IDE applies it immediately.
@@ -473,6 +474,14 @@ impl PhorgeApp {
         if let Some(od) = self.active_doc() {
             od.goto_line(line);
         }
+    }
+
+    /// Where PHP runs for this project.
+    pub(crate) fn interp(&self) -> crate::interpreter::Interp {
+        crate::interpreter::Interp::from_settings(
+            &self.settings.interpreter,
+            self.project.as_ref().map(|p| p.root.as_path()),
+        )
     }
 
     // ----- navigation history ----------------------------------------------
@@ -1080,6 +1089,7 @@ impl PhorgeApp {
                 php_args: args,
                 file: path,
                 cwd,
+                interp: self.interp(),
                 ..Default::default()
             },
         );
@@ -1176,7 +1186,8 @@ impl PhorgeApp {
         self.run_output.clear();
         self.settings.ui.show_bottom_panel = true;
         self.bottom_tab = BottomTab::Run;
-        crate::testing::run_composer(&self.tasks_tx, root, program, base, args);
+        let (interp, php) = (self.interp(), self.settings.php.executable.clone());
+        crate::testing::run_composer(&self.tasks_tx, root, program, base, args, interp, php);
     }
 
     fn composer_tab(&mut self, ui: &mut egui::Ui) {
@@ -1554,10 +1565,24 @@ impl PhorgeApp {
                         self.tasks_tx.clone(),
                         self.settings.php.executable.clone(),
                         path,
+                        self.interp(),
                     );
                 }
             }
             "lsp.restart" => self.start_lsp(),
+            "interpreter.check" => {
+                let interp = self.interp();
+                self.run_output.clear();
+                self.run_output
+                    .push(format!("Interpreter: {}", interp.label()));
+                self.settings.ui.show_bottom_panel = true;
+                self.bottom_tab = BottomTab::Run;
+                tasks::check_interpreter(
+                    self.tasks_tx.clone(),
+                    self.settings.php.executable.clone(),
+                    interp,
+                );
+            }
             "find.open" => self.open_find(false),
             "find.replace" => self.open_find(true),
             "find.next" => self.find_step(true),
@@ -1870,6 +1895,7 @@ impl PhorgeApp {
                         "debug.stop",
                         "php.lint",
                         "php.analyse",
+                        "interpreter.check",
                         "lsp.restart",
                     ] {
                         item(ui, id);

@@ -181,6 +181,7 @@ pub struct PhpRun {
     pub script_args: Vec<String>,
     pub cwd: PathBuf,
     pub env: Vec<(String, String)>,
+    pub interp: crate::interpreter::Interp,
 }
 
 pub fn run_php(tx: Sender<TaskEvent>, run: PhpRun) {
@@ -191,6 +192,7 @@ pub fn run_php(tx: Sender<TaskEvent>, run: PhpRun) {
         script_args,
         cwd,
         env,
+        interp,
     } = run;
     thread::spawn(move || {
         let shown = args.iter().map(|a| format!("{a} ")).collect::<String>();
@@ -202,14 +204,11 @@ pub fn run_php(tx: Sender<TaskEvent>, run: PhpRun) {
                 .map(|a| format!(" {a}"))
                 .collect::<String>()
         )));
-        let mut cmd = Command::new(&php);
-        cmd.args(&args)
-            .arg(&file)
-            .args(&script_args)
-            .envs(env)
-            .current_dir(cwd)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        let mut all = args.clone();
+        all.push(file.display().to_string());
+        all.extend(script_args.iter().cloned());
+        let mut cmd = interp.command(&php, &all, &cwd, &env, &php);
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         no_window(&mut cmd);
         let mut child = match cmd.spawn() {
             Ok(c) => c,
@@ -242,10 +241,20 @@ pub fn run_php(tx: Sender<TaskEvent>, run: PhpRun) {
     });
 }
 
-pub fn lint(tx: Sender<TaskEvent>, php: String, path: PathBuf) {
+pub fn lint(tx: Sender<TaskEvent>, php: String, path: PathBuf, interp: crate::interpreter::Interp) {
     thread::spawn(move || {
-        let mut cmd = Command::new(&php);
-        cmd.args(["-l", "-d", "display_errors=1"]).arg(&path);
+        let args = [
+            "-l".to_owned(),
+            "-d".into(),
+            "display_errors=1".into(),
+            path.display().to_string(),
+        ];
+        let cwd = if interp.is_local() {
+            path.parent().map(Path::to_path_buf).unwrap_or_default()
+        } else {
+            interp.local_root.clone()
+        };
+        let mut cmd = interp.command(&php, &args, &cwd, &[], &php);
         no_window(&mut cmd);
         let Ok(out) = cmd.output() else { return };
         let text = format!(
@@ -303,6 +312,23 @@ mod tests {
             )]
         );
     }
+}
+
+/// Prints the interpreter's PHP version and extensions to the Run panel.
+pub fn check_interpreter(tx: Sender<TaskEvent>, php: String, interp: crate::interpreter::Interp) {
+    thread::spawn(move || {
+        let code = "echo 'PHP ', PHP_VERSION, ' on ', php_uname('s'), ' ', php_uname('m'), PHP_EOL, \
+                    'Extensions: ', implode(', ', get_loaded_extensions()), PHP_EOL;";
+        let cwd = interp.local_root.clone();
+        let cmd = interp.command(&php, &["-r".to_owned(), code.to_owned()], &cwd, &[], &php);
+        let out = tx.clone();
+        let status = stream_lines(cmd, move |l| {
+            let _ = out.send(TaskEvent::RunOutput(l));
+        });
+        let _ = tx.send(TaskEvent::RunFinished(format!(
+            "Process finished: {status}"
+        )));
+    });
 }
 
 /// Runs a shell command line (`cmd /C` on Windows, `sh -c` elsewhere).

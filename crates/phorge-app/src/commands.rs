@@ -71,6 +71,7 @@ commands! {
     "plugins.open_folder" => "Plugins: Open Plugins Folder",
     "plugins.reload" => "Plugins: Reload",
     "view.database" => "View: Database",
+    "interpreter.check" => "PHP: Check Interpreter",
     "db.execute" => "Database: Run Statement at Caret",
     "view.framework" => "View: Framework (Routes, Console)",
     "view.composer" => "View: Composer",

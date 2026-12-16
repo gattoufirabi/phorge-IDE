@@ -264,6 +264,7 @@ impl PhorgeApp {
                     self.settings.php.executable.clone(),
                     tool,
                     path,
+                    self.interp(),
                 );
             }
             None if manual => {

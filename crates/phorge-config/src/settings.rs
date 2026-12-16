@@ -17,6 +17,7 @@ pub struct Settings {
     pub debug: DebugSettings,
     pub run: RunSettings,
     pub database: DatabaseSettings,
+    pub interpreter: InterpreterSettings,
     /// Overrides of the default key bindings: command id -> shortcut,
     /// e.g. `"palette.open" = "Ctrl+Shift+A"`. An empty string unbinds.
     pub keymap: BTreeMap<String, String>,
@@ -35,6 +36,7 @@ impl Default for Settings {
             debug: DebugSettings::default(),
             run: RunSettings::default(),
             database: DatabaseSettings::default(),
+            interpreter: InterpreterSettings::default(),
             keymap: BTreeMap::new(),
         }
     }
@@ -158,6 +160,37 @@ impl Default for DebugSettings {
         Self {
             port: 9003,
             path_mappings: Vec::new(),
+        }
+    }
+}
+
+/// Where PHP, tests, Composer and console commands run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct InterpreterSettings {
+    /// "local", "docker-compose", "docker" or "ssh".
+    pub kind: String,
+    /// Docker Compose service name.
+    pub service: String,
+    /// Docker container name or id.
+    pub container: String,
+    /// SSH destination, e.g. `deploy@dev.example.com`.
+    pub host: String,
+    /// The project root inside the container or on the server.
+    pub remote_root: String,
+    /// PHP inside the container or on the server.
+    pub php: String,
+}
+
+impl Default for InterpreterSettings {
+    fn default() -> Self {
+        Self {
+            kind: "local".into(),
+            service: String::new(),
+            container: String::new(),
+            host: String::new(),
+            remote_root: "/var/www/html".into(),
+            php: "php".into(),
         }
     }
 }

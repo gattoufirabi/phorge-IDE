@@ -2,7 +2,7 @@
 //! the Composer scripts panel.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::thread;
 
 use crossbeam_channel::Sender;
@@ -66,6 +66,8 @@ pub struct TestOptions {
     pub env: Vec<(String, String)>,
     /// Interpreter override.
     pub php: Option<String>,
+    /// Where the tests run (local, Docker, SSH).
+    pub interp: crate::interpreter::Interp,
 }
 
 /// Line coverage from a Clover report: file -> 1-based line -> hits.
@@ -82,16 +84,17 @@ impl Coverage {
 }
 
 /// Parses `--coverage-clover` output; paths are canonicalised.
-pub fn parse_clover(xml: &str) -> Option<Coverage> {
+pub fn parse_clover(xml: &str, to_local: &dyn Fn(&str) -> PathBuf) -> Option<Coverage> {
     let doc = roxmltree::Document::parse(xml).ok()?;
     let mut cov = Coverage::default();
     for f in doc.descendants().filter(|n| n.has_tag_name("file")) {
         let Some(name) = f.attribute("name") else {
             continue;
         };
-        let path = std::fs::canonicalize(name)
+        let local = to_local(name);
+        let path = std::fs::canonicalize(&local)
             .map(crate::app::strip_unc)
-            .unwrap_or_else(|_| PathBuf::from(name));
+            .unwrap_or(local);
         let lines = cov.files.entry(path).or_default();
         for l in f
             .children()
@@ -139,9 +142,11 @@ pub fn run_tests(
     opts: TestOptions,
 ) {
     let php = opts.php.as_deref().filter(|p| !p.is_empty()).unwrap_or(php);
+    let php_owned = php.to_owned();
     let (program, mut args, label) = detect_runner(&root, php);
-    let report = std::env::temp_dir().join(format!("phorge-junit-{}.xml", std::process::id()));
-    let clover = std::env::temp_dir().join(format!("phorge-clover-{}.xml", std::process::id()));
+    let dir = opts.interp.report_dir();
+    let report = dir.join(format!("phorge-junit-{}.xml", std::process::id()));
+    let clover = dir.join(format!("phorge-clover-{}.xml", std::process::id()));
     let _ = std::fs::remove_file(&report);
     let _ = std::fs::remove_file(&clover);
     args.extend([
@@ -172,22 +177,32 @@ pub fn run_tests(
     )));
     let _ = tx.send(TaskEvent::TestsStarted(label.to_owned()));
     thread::spawn(move || {
-        let mut cmd = Command::new(&program);
-        cmd.args(&args).envs(env).current_dir(&root);
+        let interp = opts.interp.clone();
+        let cmd = interp.command(&program, &args, &root, &env, &php_owned);
         let out = tx.clone();
         let status = stream_lines(cmd, move |l| {
             let _ = out.send(TaskEvent::TestOutput(l));
         });
-        let results = std::fs::read_to_string(&report)
-            .ok()
-            .map(|x| parse_junit(&x, &root));
+        let results = std::fs::read_to_string(&report).ok().map(|x| {
+            let mut r = parse_junit(&x, &root);
+            if !interp.is_local() {
+                for t in &mut r {
+                    t.file = t
+                        .file
+                        .take()
+                        .map(|f| interp.to_local(&f.to_string_lossy().replace('\\', "/")));
+                }
+            }
+            r
+        });
         let _ = std::fs::remove_file(&report);
         let coverage = opts.coverage.then(|| {
             let xml = std::fs::read_to_string(&clover).map_err(|_| {
                 "no coverage report: is Xdebug or PCOV installed? (php -m)".to_owned()
             })?;
             let _ = std::fs::remove_file(&clover);
-            parse_clover(&xml).ok_or_else(|| "unreadable coverage report".to_owned())
+            parse_clover(&xml, &|n| interp.to_local(n))
+                .ok_or_else(|| "unreadable coverage report".to_owned())
         });
         let _ = tx.send(TaskEvent::TestsFinished {
             status,
@@ -544,6 +559,8 @@ pub fn run_composer(
     program: String,
     mut args: Vec<String>,
     extra: &[&str],
+    interp: crate::interpreter::Interp,
+    php: String,
 ) {
     args.extend(extra.iter().map(|s| (*s).to_owned()));
     args.push("--no-interaction".into());
@@ -553,8 +570,8 @@ pub fn run_composer(
         args.join(" ")
     )));
     thread::spawn(move || {
-        let mut cmd = Command::new(&program);
-        cmd.args(&args).current_dir(&root).stdin(Stdio::null());
+        let mut cmd = interp.command(&program, &args, &root, &[], &php);
+        cmd.stdin(Stdio::null());
         no_window(&mut cmd);
         let out = tx.clone();
         let status = stream_lines(cmd, move |l| {
@@ -598,7 +615,11 @@ mod tests {
     /// Runs a stand-in `vendor/bin/phpunit` with the real PHP interpreter.
     #[test]
     fn runs_the_project_runner_and_reads_its_report() {
-        if Command::new("php").arg("-v").output().is_err() {
+        if std::process::Command::new("php")
+            .arg("-v")
+            .output()
+            .is_err()
+        {
             return; // no PHP on this machine
         }
         let root = std::env::temp_dir().join(format!("phorge-test-runner-{}", std::process::id()));

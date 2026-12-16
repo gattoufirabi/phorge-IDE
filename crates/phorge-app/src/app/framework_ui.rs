@@ -86,12 +86,15 @@ impl PhorgeApp {
         self.run_output.clear();
         self.settings.ui.show_bottom_panel = true;
         self.bottom_tab = BottomTab::Run;
+        let php = self.settings.php.executable.clone();
         crate::testing::run_composer(
             &self.tasks_tx,
             root,
-            self.settings.php.executable.clone(),
+            php.clone(),
             base,
             &[],
+            self.interp(),
+            php,
         );
     }
 
@@ -106,6 +109,7 @@ impl PhorgeApp {
             return;
         };
         let php = self.settings.php.executable.clone();
+        let interp = self.interp();
         let st = &mut self.framework;
         let mut reload = false;
         ui.horizontal(|ui| {
@@ -134,12 +138,20 @@ impl PhorgeApp {
         if (reload || needs) && !st.loading {
             st.loading = true;
             match st.view {
-                View::Routes => {
-                    crate::framework::load_routes(&self.tasks_tx, root.clone(), php, fw)
-                }
-                View::Commands => {
-                    crate::framework::load_commands(&self.tasks_tx, root.clone(), php, fw)
-                }
+                View::Routes => crate::framework::load_routes(
+                    &self.tasks_tx,
+                    root.clone(),
+                    php,
+                    fw,
+                    interp.clone(),
+                ),
+                View::Commands => crate::framework::load_commands(
+                    &self.tasks_tx,
+                    root.clone(),
+                    php,
+                    fw,
+                    interp.clone(),
+                ),
             }
         }
         let filter = st.filter.to_lowercase();

@@ -109,6 +109,46 @@ pub fn show(
                         s.debug.path_mappings.push(phorge_config::PathMapping::default());
                     }
                 });
+                section(ui, "Interpreter (local, Docker, SSH)", |ui| {
+                    let i = &mut s.interpreter;
+                    ui.horizontal(|ui| {
+                        for (k, label) in [("local", "Local"), ("docker-compose", "Docker Compose"), ("docker", "Docker"), ("ssh", "SSH")] {
+                            ui.selectable_value(&mut i.kind, k.to_owned(), label);
+                        }
+                    });
+                    egui::Grid::new("interp").num_columns(2).show(ui, |ui| {
+                        match i.kind.as_str() {
+                            "docker-compose" => {
+                                ui.label("Service");
+                                ui.add(egui::TextEdit::singleline(&mut i.service).hint_text("app"));
+                                ui.end_row();
+                            }
+                            "docker" => {
+                                ui.label("Container");
+                                ui.add(egui::TextEdit::singleline(&mut i.container).hint_text("my-app-php-1"));
+                                ui.end_row();
+                            }
+                            "ssh" => {
+                                ui.label("Host");
+                                ui.add(egui::TextEdit::singleline(&mut i.host).hint_text("user@server"));
+                                ui.end_row();
+                            }
+                            _ => {}
+                        }
+                        if i.kind != "local" {
+                            ui.label("Project root there");
+                            ui.add(egui::TextEdit::singleline(&mut i.remote_root).hint_text("/var/www/html"));
+                            ui.end_row();
+                            ui.label("PHP there");
+                            ui.add(egui::TextEdit::singleline(&mut i.php).hint_text("php"));
+                            ui.end_row();
+                        }
+                    });
+                    ui.weak(
+                        "Running files, tests, Composer, console commands, linting and PHPStan/Psalm use it. \
+                         SSH needs key-based login. PHP > Check Interpreter tests the setup.",
+                    );
+                });
                 section(ui, "Database", |ui| {
                     let mut remove = None;
                     for (i, c) in s.database.connections.iter_mut().enumerate() {

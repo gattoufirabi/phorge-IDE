@@ -81,6 +81,15 @@ impl PhorgeApp {
                     },
                 }
             })
+            .chain(
+                // The interpreter's project root maps to the local one.
+                Some(self.interp())
+                    .filter(|i| !i.is_local() && !i.remote_root.is_empty())
+                    .map(|i| PathMap {
+                        remote: i.remote_root,
+                        local: i.local_root,
+                    }),
+            )
             .collect()
     }
 
@@ -196,7 +205,18 @@ impl PhorgeApp {
         let args = vec![
             "-dxdebug.mode=debug".to_owned(),
             "-dxdebug.start_with_request=yes".to_owned(),
-            "-dxdebug.client_host=127.0.0.1".to_owned(),
+            // From a container, the host is host.docker.internal.
+            format!(
+                "-dxdebug.client_host={}",
+                if matches!(
+                    self.interp().kind,
+                    crate::interpreter::Kind::Compose(_) | crate::interpreter::Kind::Docker(_)
+                ) {
+                    "host.docker.internal"
+                } else {
+                    "127.0.0.1"
+                }
+            ),
             format!("-dxdebug.client_port={port}"),
         ];
         self.run_php_file(ctx, args);

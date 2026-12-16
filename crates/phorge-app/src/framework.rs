@@ -3,7 +3,7 @@
 //! routes and console commands.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::thread;
 
 use crossbeam_channel::Sender;
@@ -298,16 +298,21 @@ pub fn string_target(
 
 // ----- routes and commands ----------------------------------------------------
 
-fn console_cmd(root: &Path, php: &str, fw: Framework, args: &[&str]) -> Result<String, String> {
+fn console_cmd(
+    root: &Path,
+    php: &str,
+    fw: Framework,
+    args: &[&str],
+    interp: &crate::interpreter::Interp,
+) -> Result<String, String> {
     let script = root.join(fw.console());
     if !script.is_file() {
         return Err(format!("{} not found", fw.console()));
     }
-    let mut cmd = Command::new(php);
-    cmd.arg(&script)
-        .args(args)
-        .current_dir(root)
-        .stdin(Stdio::null())
+    let mut all = vec![script.display().to_string()];
+    all.extend(args.iter().map(|a| (*a).to_owned()));
+    let mut cmd = interp.command(php, &all, root, &[], php);
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     no_window(&mut cmd);
@@ -327,19 +332,25 @@ fn console_cmd(root: &Path, php: &str, fw: Framework, args: &[&str]) -> Result<S
     }
 }
 
-pub fn load_routes(tx: &Sender<TaskEvent>, root: PathBuf, php: String, fw: Framework) {
+pub fn load_routes(
+    tx: &Sender<TaskEvent>,
+    root: PathBuf,
+    php: String,
+    fw: Framework,
+    interp: crate::interpreter::Interp,
+) {
     let tx = tx.clone();
     thread::spawn(move || {
         let res = match fw {
-            Framework::Laravel => {
-                console_cmd(&root, &php, fw, &["route:list", "--json"]).and_then(|j| {
-                    parse_laravel_routes(&j).ok_or_else(|| "unreadable route list".to_owned())
-                })
-            }
-            Framework::Symfony => console_cmd(&root, &php, fw, &["debug:router", "--format=json"])
+            Framework::Laravel => console_cmd(&root, &php, fw, &["route:list", "--json"], &interp)
                 .and_then(|j| {
-                    parse_symfony_routes(&j).ok_or_else(|| "unreadable route list".to_owned())
+                    parse_laravel_routes(&j).ok_or_else(|| "unreadable route list".to_owned())
                 }),
+            Framework::Symfony => {
+                console_cmd(&root, &php, fw, &["debug:router", "--format=json"], &interp).and_then(
+                    |j| parse_symfony_routes(&j).ok_or_else(|| "unreadable route list".to_owned()),
+                )
+            }
         };
         let res = match (res, fw) {
             (Ok(r), _) => Ok((r, None)),
@@ -361,10 +372,16 @@ pub fn load_routes(tx: &Sender<TaskEvent>, root: PathBuf, php: String, fw: Frame
     });
 }
 
-pub fn load_commands(tx: &Sender<TaskEvent>, root: PathBuf, php: String, fw: Framework) {
+pub fn load_commands(
+    tx: &Sender<TaskEvent>,
+    root: PathBuf,
+    php: String,
+    fw: Framework,
+    interp: crate::interpreter::Interp,
+) {
     let tx = tx.clone();
     thread::spawn(move || {
-        let res = console_cmd(&root, &php, fw, &["list", "--format=json"])
+        let res = console_cmd(&root, &php, fw, &["list", "--format=json"], &interp)
             .and_then(|j| parse_commands(&j).ok_or_else(|| "unreadable command list".to_owned()));
         let _ = tx.send(TaskEvent::Framework(FrameworkResult::Commands(res)));
     });

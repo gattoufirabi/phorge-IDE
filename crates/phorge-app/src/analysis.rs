@@ -2,7 +2,7 @@
 //! JSON report into editor diagnostics.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::thread;
 
 use crossbeam_channel::Sender;
@@ -31,30 +31,36 @@ pub fn detect(root: &Path, configured: &str) -> Option<&'static str> {
     }
 }
 
-pub fn run(tx: &Sender<TaskEvent>, root: PathBuf, php: String, tool: &'static str, file: PathBuf) {
+pub fn run(
+    tx: &Sender<TaskEvent>,
+    root: PathBuf,
+    php: String,
+    tool: &'static str,
+    file: PathBuf,
+    interp: crate::interpreter::Interp,
+) {
     let tx = tx.clone();
     thread::spawn(move || {
         let script = root.join("vendor").join("bin").join(tool);
-        let mut cmd = if script.is_file() {
-            let mut c = Command::new(&php);
-            c.arg(&script);
-            c
+        let (program, mut args): (String, Vec<String>) = if script.is_file() {
+            (php.clone(), vec![script.display().to_string()])
         } else {
-            Command::new(tool) // installed globally
+            (tool.to_owned(), Vec::new()) // installed globally
         };
-        match tool {
-            "phpstan" => cmd.args([
+        let flags: &[&str] = match tool {
+            "phpstan" => &[
                 "analyse",
                 "--error-format=json",
                 "--no-progress",
                 "--no-interaction",
                 "--",
-            ]),
-            _ => cmd.args(["--output-format=json", "--no-progress", "--no-cache"]),
+            ],
+            _ => &["--output-format=json", "--no-progress", "--no-cache"],
         };
-        cmd.arg(&file)
-            .current_dir(&root)
-            .stdin(Stdio::null())
+        args.extend(flags.iter().map(|f| (*f).to_owned()));
+        args.push(file.display().to_string());
+        let mut cmd = interp.command(&program, &args, &root, &[], &php);
+        cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         no_window(&mut cmd);
@@ -62,9 +68,10 @@ pub fn run(tx: &Sender<TaskEvent>, root: PathBuf, php: String, tool: &'static st
             Ok(out) => {
                 let stdout = String::from_utf8_lossy(&out.stdout);
                 // Both tools exit non-zero when they find problems.
+                let local = |p: &str| interp.to_local(p);
                 match tool {
-                    "phpstan" => parse_phpstan(&stdout, &file),
-                    _ => parse_psalm(&stdout, &file),
+                    "phpstan" => parse_phpstan(&stdout, &file, &local),
+                    _ => parse_psalm(&stdout, &file, &local),
                 }
                 .ok_or_else(|| {
                     let err = String::from_utf8_lossy(&out.stderr);
@@ -87,20 +94,23 @@ pub fn run(tx: &Sender<TaskEvent>, root: PathBuf, php: String, tool: &'static st
     });
 }
 
-fn same_file(a: &str, b: &Path) -> bool {
-    let a = Path::new(a);
+fn same_file(a: &Path, b: &Path) -> bool {
     a == b || std::fs::canonicalize(a).ok() == std::fs::canonicalize(b).ok() || b.ends_with(a)
 }
 
 /// `{"files": {"<path>": {"messages": [{"message", "line"}]}}}`
-pub fn parse_phpstan(json: &str, file: &Path) -> Option<Vec<Finding>> {
+pub fn parse_phpstan(
+    json: &str,
+    file: &Path,
+    local: &dyn Fn(&str) -> PathBuf,
+) -> Option<Vec<Finding>> {
     let start = json.find('{')?;
     let v: serde_json::Value = serde_json::from_str(&json[start..]).ok()?;
     let files = v.get("files")?.as_object()?;
     Some(
         files
             .iter()
-            .filter(|(p, _)| same_file(p, file))
+            .filter(|(p, _)| same_file(&local(p), file))
             .flat_map(|(_, f)| f["messages"].as_array().cloned().unwrap_or_default())
             .map(|m| Finding {
                 line: m["line"].as_u64().unwrap_or(1).saturating_sub(1) as usize,
@@ -112,13 +122,21 @@ pub fn parse_phpstan(json: &str, file: &Path) -> Option<Vec<Finding>> {
 }
 
 /// `[{"severity", "line_from", "message", "file_path"}]`
-pub fn parse_psalm(json: &str, file: &Path) -> Option<Vec<Finding>> {
+pub fn parse_psalm(
+    json: &str,
+    file: &Path,
+    local: &dyn Fn(&str) -> PathBuf,
+) -> Option<Vec<Finding>> {
     let start = json.find('[')?;
     let v: serde_json::Value = serde_json::from_str(&json[start..]).ok()?;
     Some(
         v.as_array()?
             .iter()
-            .filter(|m| m["file_path"].as_str().is_none_or(|p| same_file(p, file)))
+            .filter(|m| {
+                m["file_path"]
+                    .as_str()
+                    .is_none_or(|p| same_file(&local(p), file))
+            })
             .map(|m| Finding {
                 line: m["line_from"].as_u64().unwrap_or(1).saturating_sub(1) as usize,
                 message: format!(
@@ -144,7 +162,7 @@ mod tests {
     fn parses_reports() {
         let f = Path::new("/p/src/User.php");
         let stan = r#"{"totals":{"errors":0,"file_errors":1},"files":{"/p/src/User.php":{"errors":1,"messages":[{"message":"Method greet() should return string but returns int.","line":17,"ignorable":true}]}},"errors":[]}"#;
-        let r = parse_phpstan(stan, f).unwrap();
+        let r = parse_phpstan(stan, f, &|p: &str| PathBuf::from(p)).unwrap();
         assert_eq!(
             r,
             vec![Finding {
@@ -154,9 +172,9 @@ mod tests {
             }]
         );
         let psalm = r#"[{"severity":"info","line_from":3,"type":"MissingReturnType","message":"Method has no return type","file_path":"/p/src/User.php"}]"#;
-        let r = parse_psalm(psalm, f).unwrap();
+        let r = parse_psalm(psalm, f, &|p: &str| PathBuf::from(p)).unwrap();
         assert_eq!(r[0].line, 2);
         assert_eq!(r[0].severity, Severity::Warning);
-        assert!(parse_phpstan("PHP Fatal error", f).is_none());
+        assert!(parse_phpstan("PHP Fatal error", f, &|p: &str| PathBuf::from(p)).is_none());
     }
 }

@@ -109,6 +109,7 @@ impl PhorgeApp {
                         script_args: split_args(&c.args),
                         cwd,
                         env,
+                        interp: self.interp(),
                     },
                 );
             }
