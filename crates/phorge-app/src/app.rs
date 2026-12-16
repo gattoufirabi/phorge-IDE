@@ -17,6 +17,7 @@ mod framework_ui;
 mod intel;
 mod lsp_actions;
 mod plugins;
+mod templates;
 pub use plugins::PluginDone;
 mod refactor;
 mod references;
@@ -122,6 +123,7 @@ pub struct PhorgeApp {
     recent: Vec<PathBuf>,
     intel: intel::IntelState,
     framework: framework_ui::FrameworkState,
+    templates: Vec<phorge_config::Template>,
     analysis_running: bool,
     /// Gutter change marks of the active document: (doc, version, base length, marks).
     git_marks: Option<(
@@ -206,6 +208,7 @@ impl PhorgeApp {
             recent: Vec::new(),
             intel: intel::IntelState::default(),
             framework: framework_ui::FrameworkState::default(),
+            templates: phorge_config::builtin_templates(),
             analysis_running: false,
             git_marks: None,
             composer_scripts: None,
@@ -259,11 +262,19 @@ impl PhorgeApp {
         let (themes, theme_errors) = self.store.load_themes();
         let (keymap, key_errors) = Keymap::build(&self.settings.keymap);
         let (plugins, plugin_errors) = phorge_config::load_plugins(&self.store.plugins_dir());
+        let (templates, template_error) =
+            phorge_config::load_templates(&self.store.templates_path());
+        self.templates = templates;
         self.themes = themes;
         self.keymap = keymap;
         self.plugins = plugins;
-        self.config_errors
-            .retain(|e| !e.contains("theme") && !e.contains("keymap") && !e.contains("plugin"));
+        self.config_errors.retain(|e| {
+            !e.contains("theme")
+                && !e.contains("keymap")
+                && !e.contains("plugin")
+                && !e.contains("templates.toml")
+        });
+        self.config_errors.extend(template_error);
         self.config_errors.extend(theme_errors);
         self.config_errors.extend(key_errors);
         self.config_errors.extend(plugin_errors);
@@ -601,6 +612,14 @@ impl PhorgeApp {
                         self.pending_completion = None;
                         if let Some(od) = self.docs.iter().find(|d| d.doc.id == doc) {
                             let anchor = word_start(&od.doc.text, od.cursor_byte());
+                            let mut items = items;
+                            let prefix = od
+                                .doc
+                                .text
+                                .get(anchor..od.cursor_byte())
+                                .unwrap_or("")
+                                .to_owned();
+                            items.extend(self.template_items(&od.doc, &prefix));
                             self.completion = (!items.is_empty()).then_some(Completion {
                                 doc,
                                 items,
@@ -872,6 +891,15 @@ impl PhorgeApp {
                     .unwrap_or_else(|| item.label.clone()),
             ),
         };
+        if item.insert_text_format == Some(phorge_lsp::lsp_types::InsertTextFormat::SNIPPET) {
+            let path = od.doc.path.clone();
+            let vars = self.snippet_vars(path.as_deref());
+            if let Some(od) = self.docs.iter_mut().find(|d| d.doc.id == c.doc) {
+                od.insert_snippet(start..cur, &insert, &self.settings.editor, &vars);
+                od.request_focus = true;
+            }
+            return;
+        }
         let caret = start + insert.len();
         od.replace_bytes(start..cur, &insert, caret);
         od.request_focus = true;
@@ -1365,6 +1393,7 @@ impl PhorgeApp {
             "navigate.back" => self.nav_back(),
             "navigate.implementation" => self.request_implementation(),
             "editor.parameter_info" => self.request_signature(),
+            "editor.insert_template" => self.open_template_list(),
             "php.analyse" => {
                 if let Some(p) = self.docs.get(self.active).and_then(|d| d.doc.path.clone()) {
                     self.run_analysis(p, true);
@@ -1687,6 +1716,7 @@ impl PhorgeApp {
                         "editor.format",
                         "editor.complete",
                         "editor.parameter_info",
+                        "editor.insert_template",
                         "editor.undo",
                         "editor.redo",
                         "editor.duplicate_line",
@@ -2101,6 +2131,7 @@ impl PhorgeApp {
         let mut trigger = false;
         let mut ctrl_click = false;
         let mut signature = false;
+        let mut expand = None;
         let mut gutter_click: Option<(usize, PathBuf)> = None;
         let popup_open = self.completion.is_some();
         let frame = egui::Frame::central_panel(&ctx.style())
@@ -2162,6 +2193,16 @@ impl PhorgeApp {
                 .docs
                 .get(self.active)
                 .map(|d| (d.doc.id, d.doc.version));
+            let tpl_context = self
+                .docs
+                .get(self.active)
+                .map_or("any", |d| templates::context_of(&d.doc));
+            let all_templates = &self.templates;
+            let is_template = |w: &str| {
+                all_templates
+                    .iter()
+                    .any(|t| t.abbr == w && t.applies(tpl_context))
+            };
             let style = EditorStyle {
                 theme: &self.theme,
                 settings: &self.settings.editor,
@@ -2173,12 +2214,14 @@ impl PhorgeApp {
                     .and_then(|(id, v)| self.intel.inlay.get(&id).filter(|(hv, _)| *hv == v))
                     .filter(|_| self.settings.editor.inlay_hints)
                     .map(|(_, h)| h.as_slice()),
+                is_template: Some(&is_template),
             };
             if let Some(od) = self.docs.get_mut(self.active) {
                 let out = od.show(ui, &style, popup_open);
                 gutter_click = out.gutter_click.zip(path.clone());
                 trigger = out.completion_trigger;
                 signature = out.signature_trigger;
+                expand = out.expand_template;
                 ctrl_click = out.ctrl_clicked;
             }
         });
@@ -2193,6 +2236,9 @@ impl PhorgeApp {
         }
         if signature {
             self.request_signature();
+        }
+        if let Some(range) = expand {
+            self.expand_template_at(range);
         }
         if let Some((line, path)) = gutter_click {
             self.toggle_breakpoint(&path, line);

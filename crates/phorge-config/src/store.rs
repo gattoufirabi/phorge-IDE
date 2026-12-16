@@ -61,6 +61,11 @@ impl ConfigStore {
         self.config_dir.join("themes")
     }
 
+    /// User live templates (see [`crate::templates`]).
+    pub fn templates_path(&self) -> PathBuf {
+        self.config_dir.join("templates.toml")
+    }
+
     pub fn plugins_dir(&self) -> PathBuf {
         self.config_dir.join("plugins")
     }

@@ -53,6 +53,8 @@ pub struct EditorOutput {
     pub gutter_click: Option<usize>,
     /// The user typed `(` or `,`: show parameter hints.
     pub signature_trigger: bool,
+    /// Tab after a template abbreviation: its byte range.
+    pub expand_template: Option<Range<usize>>,
 }
 
 pub struct EditorStyle<'a> {
@@ -69,6 +71,8 @@ pub struct EditorStyle<'a> {
     pub blame: Option<&'a [String]>,
     /// Inlay hints for the current text: (byte, label), sorted.
     pub inlay_hints: Option<&'a [(usize, String)]>,
+    /// Whether a word is a live template abbreviation here (Tab expands it).
+    pub is_template: Option<&'a dyn Fn(&str) -> bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,6 +150,15 @@ pub struct OpenDoc {
     /// Anchors of folded regions.
     folded: std::collections::BTreeSet<usize>,
     fold_gen: u64,
+    /// An expanded live template whose fields Tab walks through.
+    snippet: Option<SnippetSession>,
+}
+
+/// Tab stops of an expanded snippet, kept in step with edits.
+#[derive(Debug, Clone)]
+struct SnippetSession {
+    stops: Vec<Vec<Range<usize>>>,
+    current: usize,
 }
 
 impl OpenDoc {
@@ -182,6 +195,7 @@ impl OpenDoc {
             folds: Vec::new(),
             folded: std::collections::BTreeSet::new(),
             fold_gen: 0,
+            snippet: None,
         };
         this.sync();
         this
@@ -424,6 +438,7 @@ impl OpenDoc {
     }
 
     fn restore(&mut self, sels: Vec<Sel>) {
+        self.snippet = None;
         self.doc.mark_changed();
         if !sels.is_empty() {
             self.sels = sels;
@@ -458,6 +473,25 @@ impl OpenDoc {
         });
         self.sels = sels;
         self.goal_cols = None;
+        if let Some(mut session) = self.snippet.take() {
+            let mut sorted = edits.to_vec();
+            sorted.sort_by_key(|(r, _)| (r.start, r.end));
+            let current = session.current;
+            let mapped: Option<Vec<Vec<Range<usize>>>> = session
+                .stops
+                .iter()
+                .enumerate()
+                .map(|(i, rs)| {
+                    rs.iter()
+                        .map(|r| map_snippet_range(r, &sorted, i == current))
+                        .collect()
+                })
+                .collect();
+            if let Some(stops) = mapped {
+                session.stops = stops;
+                self.snippet = Some(session);
+            }
+        }
         if !self.folded.is_empty() {
             let mut sorted = edits.to_vec();
             sorted.sort_by_key(|(r, _)| (r.start, r.end));
@@ -465,6 +499,93 @@ impl OpenDoc {
         }
         self.doc.mark_changed();
         self.ensure_lines();
+    }
+
+    // ----- live templates -------------------------------------------------------------
+
+    /// The abbreviation right before a single empty caret, if it is one.
+    fn template_before_caret(
+        &self,
+        is_template: Option<&dyn Fn(&str) -> bool>,
+    ) -> Option<Range<usize>> {
+        let is_template = is_template?;
+        let p = self.primary();
+        if self.sels.len() != 1 || !p.is_empty() {
+            return None;
+        }
+        let text = &self.doc.text[..p.head];
+        let start = text
+            .char_indices()
+            .rev()
+            .take_while(|(_, c)| c.is_alphanumeric() || matches!(c, '_' | '@'))
+            .last()
+            .map_or(p.head, |(i, _)| i);
+        let word = &text[start..];
+        (!word.is_empty() && is_template(word)).then_some(start..p.head)
+    }
+
+    /// Replaces `range` with an expanded snippet and selects its first field.
+    pub fn insert_snippet(
+        &mut self,
+        range: Range<usize>,
+        body: &str,
+        settings: &EditorSettings,
+        var: &dyn Fn(&str) -> Option<String>,
+    ) {
+        self.ensure_lines();
+        let line = self.line_range(self.line_of(range.start));
+        let indent: String = self.doc.text[line]
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .collect();
+        let exp = phorge_core::snippet::expand(body, &indent, &Self::indent_unit(settings), var);
+        let stops = exp.stops.clone();
+        let mut base = 0;
+        self.commit(&[(range, exp.text)], EditKind::Other, |starts, _| {
+            base = starts.first().copied().unwrap_or(0);
+            vec![Sel::caret(base)]
+        });
+        let stops: Vec<Vec<Range<usize>>> = stops
+            .into_iter()
+            .map(|rs| {
+                rs.into_iter()
+                    .map(|r| r.start + base..r.end + base)
+                    .collect()
+            })
+            .collect();
+        self.snippet = Some(SnippetSession { stops, current: 0 });
+        self.select_snippet_stop();
+        self.reveal = Some(None);
+        self.sync();
+    }
+
+    fn select_snippet_stop(&mut self) {
+        let Some(session) = &self.snippet else { return };
+        let Some(ranges) = session.stops.get(session.current) else {
+            return;
+        };
+        self.sels = ranges
+            .iter()
+            .map(|r| Sel {
+                anchor: r.start,
+                head: r.end,
+            })
+            .collect();
+        edit::normalize(&mut self.sels);
+        // The last stop is the final caret: the session ends there.
+        if session.current + 1 >= session.stops.len() {
+            self.snippet = None;
+        }
+    }
+
+    fn snippet_step(&mut self, dir: isize) {
+        if let Some(s) = &mut self.snippet {
+            s.current = s
+                .current
+                .saturating_add_signed(dir)
+                .min(s.stops.len().saturating_sub(1));
+        }
+        self.select_snippet_stop();
     }
 
     // ----- visual rows: folding and soft wrap ----------------------------------------
@@ -1409,7 +1530,14 @@ impl OpenDoc {
         if s.head == first { r.start } else { first }
     }
 
-    fn on_key(&mut self, key: Key, m: Modifiers, settings: &EditorSettings) {
+    fn on_key(
+        &mut self,
+        key: Key,
+        m: Modifiers,
+        settings: &EditorSettings,
+        is_template: Option<&dyn Fn(&str) -> bool>,
+        out: &mut EditorOutput,
+    ) {
         let ext = m.shift;
         let word = m.command;
         if !matches!(
@@ -1453,9 +1581,16 @@ impl OpenDoc {
             Key::Backspace => self.delete(false, word, settings),
             Key::Delete => self.delete(true, word, settings),
             Key::Enter if !word => self.newline(settings, m.shift),
+            Key::Tab if self.snippet.is_some() && !m.command => {
+                self.snippet_step(if m.shift { -1 } else { 1 })
+            }
             Key::Tab if m.shift => self.outdent(settings),
+            Key::Tab if self.template_before_caret(is_template).is_some() => {
+                out.expand_template = self.template_before_caret(is_template);
+            }
             Key::Tab => self.indent(settings),
             Key::Escape => {
+                self.snippet = None;
                 let p = self.primary();
                 self.sels = vec![Sel::caret(p.head)];
             }
@@ -1472,7 +1607,13 @@ impl OpenDoc {
         self.reveal = Some(None);
     }
 
-    fn handle_events(&mut self, ui: &Ui, settings: &EditorSettings, out: &mut EditorOutput) {
+    fn handle_events(
+        &mut self,
+        ui: &Ui,
+        settings: &EditorSettings,
+        is_template: Option<&dyn Fn(&str) -> bool>,
+        out: &mut EditorOutput,
+    ) {
         let events = ui.input(|i| i.events.clone());
         for ev in events {
             match ev {
@@ -1499,7 +1640,7 @@ impl OpenDoc {
                     pressed: true,
                     modifiers,
                     ..
-                } => self.on_key(key, modifiers, settings),
+                } => self.on_key(key, modifiers, settings, is_template, out),
                 _ => {}
             }
         }
@@ -1533,9 +1674,20 @@ impl OpenDoc {
                     },
                 );
             });
-            self.handle_events(ui, style.settings, &mut out);
+            self.handle_events(ui, style.settings, style.is_template, &mut out);
         }
         self.sync();
+        // Leaving the current field ends the template session.
+        if let Some(session) = &self.snippet {
+            let head = self.primary().head;
+            let inside = session
+                .stops
+                .get(session.current)
+                .is_some_and(|rs| rs.iter().any(|r| r.start <= head && head <= r.end));
+            if !inside {
+                self.snippet = None;
+            }
+        }
 
         let settings = style.settings;
         let colors = &style.theme.ui;
@@ -2186,6 +2338,36 @@ fn map_pos(p: usize, edits: &[(Range<usize>, String)]) -> usize {
     (p as isize + delta) as usize
 }
 
+/// Maps a snippet field through sorted edits. Typing at a field's edges
+/// grows it when it is the current field; an edit straddling a field
+/// boundary ends the session (`None`).
+fn map_snippet_range(
+    r: &Range<usize>,
+    edits: &[(Range<usize>, String)],
+    current: bool,
+) -> Option<Range<usize>> {
+    let (mut a, mut b) = (r.start as isize, r.end as isize);
+    let mut delta: isize = 0;
+    for (e, s) in edits {
+        let d = s.len() as isize - e.len() as isize;
+        let before = e.end < r.start || (e.end == r.start && (!e.is_empty() || !current));
+        let after = e.start > r.end
+            || (e.start == r.end && (!e.is_empty() || !current) && !(e.is_empty() && current));
+        if before {
+            delta += d;
+        } else if after {
+            break;
+        } else if e.start >= r.start && e.end <= r.end {
+            b += d;
+        } else {
+            return None;
+        }
+    }
+    a += delta;
+    b += delta;
+    (a >= 0 && b >= a).then_some(a as usize..b as usize)
+}
+
 /// Splits a line into wrapped segments of at most `cols` characters,
 /// breaking after a space when possible (byte ranges within `line`).
 fn wrap_segments(line: &str, cols: usize) -> Vec<Range<usize>> {
@@ -2608,6 +2790,67 @@ mod tests {
             .map(|s| &job.text[s.byte_range.clone()])
             .collect();
         assert_eq!(shown, "new(name: \"Ada\", email: \"a@b\")");
+    }
+
+    #[test]
+    fn live_templates_expand_and_walk_fields() {
+        let settings = EditorSettings::default();
+        let unit = OpenDoc::indent_unit(&settings);
+        let mut od = doc("<?php\n    fore");
+        od.sels = vec![Sel::caret(od.doc.text.len())];
+        let is_tpl = |w: &str| w == "fore";
+        let range = od.template_before_caret(Some(&is_tpl)).unwrap();
+        assert_eq!(&od.doc.text[range.clone()], "fore");
+        od.insert_snippet(
+            range,
+            "foreach (${1:\\$items} as ${2:\\$item}) {\n\t$0\n}",
+            &settings,
+            &|_| None,
+        );
+        assert_eq!(
+            od.doc.text,
+            format!("<?php\n    foreach ($items as $item) {{\n    {unit}\n    }}")
+        );
+        let sel = od.selection_bytes();
+        assert_eq!(&od.doc.text[sel], "$items");
+        let mut out = EditorOutput::default();
+        od.type_text("$users", &settings, &mut out);
+        od.on_key(Key::Tab, Modifiers::NONE, &settings, None, &mut out);
+        assert_eq!(&od.doc.text[od.selection_bytes()], "$item");
+        od.on_key(Key::Tab, Modifiers::SHIFT, &settings, None, &mut out);
+        assert_eq!(&od.doc.text[od.selection_bytes()], "$users");
+        od.on_key(Key::Tab, Modifiers::NONE, &settings, None, &mut out);
+        od.on_key(Key::Tab, Modifiers::NONE, &settings, None, &mut out);
+        assert!(od.snippet.is_none());
+        assert_eq!(od.line_of(od.cursor_byte()), 2);
+        // Mirrors are edited together.
+        let mut od = doc("");
+        od.insert_snippet(0..0, "${1:a} = $1;", &settings, &|_| None);
+        assert_eq!(od.selection_count(), 2);
+        od.type_text("bb", &settings, &mut out);
+        assert_eq!(od.doc.text, "bb = bb;");
+        od.on_key(Key::Tab, Modifiers::NONE, &settings, None, &mut out);
+        assert_eq!(od.cursor_byte(), od.doc.text.len());
+        // Undo ends the session and restores the abbreviation-free text.
+        od.undo();
+        assert!(od.snippet.is_none());
+    }
+
+    #[test]
+    fn builtin_templates_expand_cleanly() {
+        let var = |n: &str| Some(format!("<{n}>"));
+        for t in phorge_config::builtin_templates() {
+            let e = phorge_core::snippet::expand(&t.body, "", "    ", &var);
+            assert!(!e.text.is_empty() && !e.stops.is_empty(), "{}", t.abbr);
+            assert!(!e.text.contains("${"), "{}: {}", t.abbr, e.text);
+            for r in e.stops.iter().flatten() {
+                assert!(
+                    r.end <= e.text.len() && e.text.is_char_boundary(r.start),
+                    "{}",
+                    t.abbr
+                );
+            }
+        }
     }
 
     #[test]

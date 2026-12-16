@@ -5,6 +5,7 @@ mod keymap;
 pub mod plugins;
 mod settings;
 mod store;
+pub mod templates;
 mod theme;
 
 pub use keymap::{Keymap, Shortcut, default_keymap};
@@ -17,4 +18,5 @@ pub use settings::{
     ProjectSettings, Settings, TerminalSettings, UiSettings,
 };
 pub use store::{ConfigError, ConfigStore};
+pub use templates::{Template, builtin_templates, load_templates};
 pub use theme::{Color, Theme, UiColors, builtin_themes};

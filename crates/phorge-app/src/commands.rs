@@ -51,6 +51,7 @@ commands! {
     "navigate.back" => "Navigate: Back",
     "navigate.implementation" => "Navigate: Go to Implementation",
     "editor.parameter_info" => "Editor: Parameter Info",
+    "editor.insert_template" => "Editor: Insert Live Template…",
     "php.analyse" => "PHP: Analyse File (PHPStan / Psalm)",
     "navigate.forward" => "Navigate: Forward",
     "navigate.recent" => "Navigate: Recent Files…",

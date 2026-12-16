@@ -116,6 +116,42 @@ pub fn resolve_class(root: &Path, class: &str) -> Option<PathBuf> {
     best.map(|(_, p)| p)
 }
 
+/// The namespace a class in `file` should have, from the PSR-4 map.
+pub fn namespace_for(root: &Path, file: &Path) -> Option<String> {
+    let json = composer_json(root)?;
+    let dir = file.parent()?;
+    let mut best: Option<(usize, String)> = None;
+    for section in ["autoload", "autoload-dev"] {
+        let Some(map) = json[section]["psr-4"].as_object() else {
+            continue;
+        };
+        for (prefix, dirs) in map {
+            let dirs: Vec<&str> = match dirs {
+                Value::String(s) => vec![s.as_str()],
+                Value::Array(a) => a.iter().filter_map(Value::as_str).collect(),
+                _ => Vec::new(),
+            };
+            for d in dirs {
+                let base = root.join(d.trim_end_matches('/'));
+                let Ok(rest) = dir.strip_prefix(&base) else {
+                    continue;
+                };
+                let depth = base.components().count();
+                if best.as_ref().is_some_and(|(n, _)| *n >= depth) {
+                    continue;
+                }
+                let mut ns = prefix.trim_end_matches('\\').to_owned();
+                for part in rest.components() {
+                    ns.push('\\');
+                    ns.push_str(&part.as_os_str().to_string_lossy());
+                }
+                best = Some((depth, ns));
+            }
+        }
+    }
+    best.map(|(_, ns)| ns)
+}
+
 /// The controller of a route action (`Class@method` / `Class::method`).
 pub fn controller_target(root: &Path, action: &str) -> Option<Target> {
     let (class, method) = action
@@ -570,6 +606,11 @@ mod tests {
         assert_eq!(target.needle.as_deref(), Some("function index"));
         assert_eq!(string_target(fw, &root, "view('missing')", 7), None);
 
+        let ctrl = root.join("app/Http/Controllers/UserController.php");
+        assert_eq!(
+            namespace_for(&root, &ctrl).as_deref(),
+            Some("App\\Http\\Controllers")
+        );
         let routes = scan_laravel_routes(&root);
         assert_eq!(routes.len(), 2);
         assert_eq!(

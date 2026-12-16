@@ -416,7 +416,7 @@ fn client_capabilities() -> ClientCapabilities {
         text_document: Some(TextDocumentClientCapabilities {
             completion: Some(CompletionClientCapabilities {
                 completion_item: Some(CompletionItemCapability {
-                    snippet_support: Some(false),
+                    snippet_support: Some(true),
                     documentation_format: Some(vec![MarkupKind::PlainText, MarkupKind::Markdown]),
                     ..Default::default()
                 }),

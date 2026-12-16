@@ -5,6 +5,7 @@ pub mod document;
 pub mod edit;
 pub mod project;
 pub mod search;
+pub mod snippet;
 pub mod text;
 
 pub use document::{Document, DocumentId};
