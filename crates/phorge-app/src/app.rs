@@ -13,6 +13,7 @@ use phorge_lsp::lsp_types::{CompletionItem, CompletionTextEdit, Diagnostic, Diag
 use phorge_lsp::{LspClient, LspEvent, uri};
 
 mod conflicts;
+mod database_ui;
 mod debug;
 mod framework_ui;
 mod intel;
@@ -128,6 +129,7 @@ pub struct PhorgeApp {
     templates: Vec<phorge_config::Template>,
     conflicts: Option<conflicts::ConflictCache>,
     last_run_config: Option<usize>,
+    db: database_ui::DbState,
     analysis_running: bool,
     /// Gutter change marks of the active document: (doc, version, base length, marks).
     git_marks: Option<(
@@ -215,6 +217,7 @@ impl PhorgeApp {
             templates: phorge_config::builtin_templates(),
             conflicts: None,
             last_run_config: None,
+            db: database_ui::DbState::default(),
             analysis_running: false,
             git_marks: None,
             composer_scripts: None,
@@ -1467,6 +1470,8 @@ impl PhorgeApp {
             "view.tests" => self.show_tab(BottomTab::Tests),
             "view.composer" => self.show_tab(BottomTab::Composer),
             "view.framework" => self.show_tab(BottomTab::Framework),
+            "view.database" => self.show_tab(BottomTab::Database),
+            "db.execute" => self.db_execute(),
             "test.run_all" => self.run_tests(ctx, TestScope::All),
             "test.run_with_coverage" => self.run_tests_with(
                 ctx,
@@ -1632,6 +1637,7 @@ impl PhorgeApp {
                 TaskEvent::RunOutput(l) => self.run_output.push(l),
                 TaskEvent::Analysis { tool, path, result } => self.on_analysis(tool, path, result),
                 TaskEvent::Framework(r) => self.on_framework(r),
+                TaskEvent::Db(r) => self.on_db(r),
                 TaskEvent::Plugin(done) => self.on_plugin_done(*done),
                 TaskEvent::TestsStarted(runner) => {
                     self.tests.running = true;
@@ -1817,6 +1823,7 @@ impl PhorgeApp {
                         "view.terminal",
                         "view.git",
                         "view.framework",
+                        "view.database",
                         "view.tests",
                         "view.composer",
                         "view.debug",
@@ -2106,6 +2113,7 @@ impl PhorgeApp {
                     ui.selectable_value(&mut self.bottom_tab, BottomTab::Terminal, "Terminal");
                     ui.selectable_value(&mut self.bottom_tab, BottomTab::Tests, "Tests");
                     ui.selectable_value(&mut self.bottom_tab, BottomTab::Composer, "Composer");
+                    ui.selectable_value(&mut self.bottom_tab, BottomTab::Database, "Database");
                     if let Some(fw) = self.framework.kind {
                         ui.selectable_value(&mut self.bottom_tab, BottomTab::Framework, fw.name());
                     }
@@ -2129,6 +2137,7 @@ impl PhorgeApp {
                     BottomTab::Terminal => self.terminal_tab(ui),
                     BottomTab::Composer => self.composer_tab(ui),
                     BottomTab::Framework => self.framework_tab(ui),
+                    BottomTab::Database => self.database_tab(ui, ctx),
                     BottomTab::Tests => {
                         let file = self.docs.get(self.active).and_then(|d| d.doc.path.clone());
                         let at = self.test_scope_at_cursor().and_then(|s| match s {

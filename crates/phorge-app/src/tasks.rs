@@ -24,6 +24,7 @@ pub enum TaskEvent {
     },
     RunOutput(String),
     Framework(crate::framework::FrameworkResult),
+    Db(crate::database::DbResult),
     Analysis {
         tool: &'static str,
         path: PathBuf,

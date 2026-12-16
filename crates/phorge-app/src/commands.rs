@@ -70,6 +70,8 @@ commands! {
     "view.tests" => "View: Tests",
     "plugins.open_folder" => "Plugins: Open Plugins Folder",
     "plugins.reload" => "Plugins: Reload",
+    "view.database" => "View: Database",
+    "db.execute" => "Database: Run Statement at Caret",
     "view.framework" => "View: Framework (Routes, Console)",
     "view.composer" => "View: Composer",
     "test.run_all" => "Tests: Run All",

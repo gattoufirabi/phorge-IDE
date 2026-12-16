@@ -16,6 +16,7 @@ pub struct Settings {
     pub terminal: TerminalSettings,
     pub debug: DebugSettings,
     pub run: RunSettings,
+    pub database: DatabaseSettings,
     /// Overrides of the default key bindings: command id -> shortcut,
     /// e.g. `"palette.open" = "Ctrl+Shift+A"`. An empty string unbinds.
     pub keymap: BTreeMap<String, String>,
@@ -33,6 +34,7 @@ impl Default for Settings {
             terminal: TerminalSettings::default(),
             debug: DebugSettings::default(),
             run: RunSettings::default(),
+            database: DatabaseSettings::default(),
             keymap: BTreeMap::new(),
         }
     }
@@ -156,6 +158,61 @@ impl Default for DebugSettings {
         Self {
             port: 9003,
             path_mappings: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DatabaseSettings {
+    /// Database connections (the project's `.env` one is added
+    /// automatically for Laravel and Symfony).
+    pub connections: Vec<DbConnection>,
+    /// Rows fetched per query.
+    pub row_limit: usize,
+}
+
+impl Default for DatabaseSettings {
+    fn default() -> Self {
+        Self {
+            connections: Vec::new(),
+            row_limit: 500,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DbConnection {
+    pub name: String,
+    /// PDO driver: "sqlite", "mysql" or "pgsql".
+    pub driver: String,
+    pub host: String,
+    /// 0: the driver's default.
+    pub port: u16,
+    /// Database name, or the file for SQLite (relative: project root).
+    pub database: String,
+    pub user: String,
+    /// Stored in plain text: prefer `password_env`.
+    pub password: String,
+    /// Name of an environment variable holding the password.
+    pub password_env: String,
+    /// A full PDO DSN; overrides driver, host, port and database.
+    pub dsn: String,
+}
+
+impl Default for DbConnection {
+    fn default() -> Self {
+        Self {
+            name: "New connection".into(),
+            driver: "mysql".into(),
+            host: "127.0.0.1".into(),
+            port: 0,
+            database: String::new(),
+            user: String::new(),
+            password: String::new(),
+            password_env: String::new(),
+            dsn: String::new(),
         }
     }
 }

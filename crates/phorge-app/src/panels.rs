@@ -72,6 +72,7 @@ pub enum BottomTab {
     Tests,
     Composer,
     Framework,
+    Database,
     Git,
     Debug,
 }

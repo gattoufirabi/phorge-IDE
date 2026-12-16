@@ -109,6 +109,64 @@ pub fn show(
                         s.debug.path_mappings.push(phorge_config::PathMapping::default());
                     }
                 });
+                section(ui, "Database", |ui| {
+                    let mut remove = None;
+                    for (i, c) in s.database.connections.iter_mut().enumerate() {
+                        egui::Frame::group(ui.style()).show(ui, |ui| {
+                            egui::Grid::new(("dbconn", i)).num_columns(2).show(ui, |ui| {
+                                ui.label("Name");
+                                ui.horizontal(|ui| {
+                                    ui.text_edit_singleline(&mut c.name);
+                                    if ui.small_button("✖").on_hover_text("Remove").clicked() {
+                                        remove = Some(i);
+                                    }
+                                });
+                                ui.end_row();
+                                ui.label("Driver");
+                                ui.horizontal(|ui| {
+                                    for d in ["mysql", "pgsql", "sqlite"] {
+                                        ui.selectable_value(&mut c.driver, d.to_owned(), d);
+                                    }
+                                });
+                                ui.end_row();
+                                if c.driver != "sqlite" {
+                                    ui.label("Host / port");
+                                    ui.horizontal(|ui| {
+                                        ui.add(egui::TextEdit::singleline(&mut c.host).desired_width(160.0));
+                                        ui.add(egui::DragValue::new(&mut c.port).range(0..=65535)).on_hover_text("0: default");
+                                    });
+                                    ui.end_row();
+                                }
+                                ui.label(if c.driver == "sqlite" { "File" } else { "Database" });
+                                ui.text_edit_singleline(&mut c.database);
+                                ui.end_row();
+                                if c.driver != "sqlite" {
+                                    ui.label("User");
+                                    ui.text_edit_singleline(&mut c.user);
+                                    ui.end_row();
+                                    ui.label("Password env var");
+                                    ui.add(egui::TextEdit::singleline(&mut c.password_env).hint_text("e.g. DB_PASSWORD"));
+                                    ui.end_row();
+                                    ui.label("Password");
+                                    ui.add(egui::TextEdit::singleline(&mut c.password).password(true))
+                                        .on_hover_text("Saved in plain text in settings.toml; prefer an environment variable");
+                                    ui.end_row();
+                                }
+                            });
+                        });
+                    }
+                    if let Some(i) = remove {
+                        s.database.connections.remove(i);
+                    }
+                    if ui.small_button("+ Add connection").clicked() {
+                        s.database.connections.push(phorge_config::DbConnection::default());
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label("Row limit");
+                        ui.add(egui::DragValue::new(&mut s.database.row_limit).range(1..=100_000));
+                    });
+                    ui.weak("Queries run through PHP's PDO. A Laravel or Symfony .env connection is added automatically.");
+                });
                 section(ui, "Run configurations", |ui| {
                     let mut remove = None;
                     for (i, c) in s.run.configurations.iter_mut().enumerate() {
