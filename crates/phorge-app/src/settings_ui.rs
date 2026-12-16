@@ -57,7 +57,8 @@ pub fn show(
                     });
                 });
                 section(ui, "Layout", |ui| {
-                    ui.checkbox(&mut s.ui.show_menu_bar, "Menu bar");
+                    ui.checkbox(&mut s.ui.show_menu_bar, "Toolbar / menu bar");
+                    ui.checkbox(&mut s.ui.classic_layout, "Classic layout (full menu bar, panel tabs)");
                     ui.checkbox(&mut s.ui.show_status_bar, "Status bar");
                     ui.checkbox(&mut s.ui.show_bottom_panel, "Bottom panel");
                     side(ui, "Project panel", &mut s.ui.show_project_panel, &mut s.ui.project_panel_side);

@@ -540,7 +540,7 @@ impl GitState {
         ui.horizontal(|ui| {
             let current = self.branch.clone();
             egui::ComboBox::from_id_salt("git-branch")
-                .selected_text(format!("⎇ {current}"))
+                .selected_text(format!("🔀 {current}"))
                 .show_ui(ui, |ui| {
                     if self.branches.is_empty() && self.requested.insert("branches".into()) {
                         action = Some(GitAction::Branches);

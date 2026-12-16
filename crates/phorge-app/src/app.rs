@@ -28,6 +28,7 @@ macro_rules! active_lsp {
     };
 }
 
+mod chrome;
 mod conflicts;
 mod database_ui;
 mod debug;
@@ -1952,11 +1953,22 @@ impl PhorgeApp {
     // ----- layout --------------------------------------------------------------
 
     fn menu_bar(&mut self, ctx: &Context) {
+        let mut chosen = None;
+        egui::TopBottomPanel::top("menu").show(ctx, |ui| {
+            egui::MenuBar::new().ui(ui, |ui| chosen = self.menus(ui));
+        });
+        if let Some(id) = chosen {
+            self.run_command(ctx, &id);
+        }
+    }
+
+    /// The File / Edit / … menus; returns the chosen command id.
+    pub(super) fn menus(&mut self, ui: &mut egui::Ui) -> Option<String> {
         let mut cmd: Option<&'static str> = None;
         let mut plugin_cmd: Option<String> = None;
         let mut run_config: Option<String> = None;
-        egui::TopBottomPanel::top("menu").show(ctx, |ui| {
-            egui::MenuBar::new().ui(ui, |ui| {
+        {
+            {
                 let mut item = |ui: &mut egui::Ui, id: &'static str| {
                     let sc = self
                         .keymap
@@ -2143,17 +2155,9 @@ impl PhorgeApp {
                         item(ui, id);
                     }
                 });
-            });
-        });
-        if let Some(id) = cmd {
-            self.run_command(ctx, id);
+            }
         }
-        if let Some(id) = run_config {
-            self.run_command(ctx, &id);
-        }
-        if let Some(id) = plugin_cmd {
-            self.run_command(ctx, &id);
-        }
+        cmd.map(str::to_owned).or(run_config).or(plugin_cmd)
     }
 
     fn status_bar(&mut self, ctx: &Context) {
@@ -2167,13 +2171,18 @@ impl PhorgeApp {
         }
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                if let Some(p) = &self.project {
+                if !self.settings.ui.classic_layout {
+                    self.breadcrumb(ui);
+                } else if let Some(p) = &self.project {
                     ui.label(RichText::new(p.root.display().to_string()).small());
                     ui.separator();
                 }
-                if !self.git.branch.is_empty() && !self.git.not_repo {
+                if self.settings.ui.classic_layout
+                    && !self.git.branch.is_empty()
+                    && !self.git.not_repo
+                {
                     let r = ui.add(
-                        egui::Label::new(RichText::new(format!("⎇ {}", self.git.branch)).small())
+                        egui::Label::new(RichText::new(format!("🔀 {}", self.git.branch)).small())
                             .sense(egui::Sense::click()),
                     );
                     if r.on_hover_text("Git panel (Alt+9)").clicked() {
@@ -2182,17 +2191,40 @@ impl PhorgeApp {
                     }
                     ui.separator();
                 }
-                let lsp_color = if self.lsp.as_ref().is_some_and(|l| l.ready) {
-                    ui.visuals().text_color()
-                } else {
-                    ui.visuals().weak_text_color()
-                };
-                ui.label(RichText::new(&self.lsp_status).small().color(lsp_color));
+                let ready = self.lsp.iter().chain(&self.servers).any(|l| l.ready);
+                if self.settings.ui.classic_layout {
+                    let lsp_color = if ready {
+                        ui.visuals().text_color()
+                    } else {
+                        ui.visuals().weak_text_color()
+                    };
+                    ui.label(RichText::new(&self.lsp_status).small().color(lsp_color));
+                }
                 if let Some((msg, _)) = &self.status {
                     ui.separator();
                     ui.label(RichText::new(msg).small());
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if !self.settings.ui.classic_layout {
+                        let color = if ready {
+                            egui::Color32::from_rgb(0x5f, 0xb8, 0x65)
+                        } else {
+                            ui.visuals().weak_text_color()
+                        };
+                        let r = ui.add(
+                            egui::Label::new(RichText::new("●").small().color(color))
+                                .sense(egui::Sense::click()),
+                        );
+                        if r.on_hover_text(format!(
+                            "{}\nClick for the language server log",
+                            self.lsp_status
+                        ))
+                        .clicked()
+                        {
+                            self.settings.ui.show_bottom_panel = true;
+                            self.bottom_tab = BottomTab::Log;
+                        }
+                    }
                     if let Some(od) = self.docs.get(self.active) {
                         let text = &od.doc.text;
                         let byte = od.cursor_byte();
@@ -2317,44 +2349,52 @@ impl PhorgeApp {
             .resizable(true)
             .default_height(self.settings.ui.bottom_panel_height)
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    let errors = problems.iter().filter(|p| p.is_error).count();
-                    ui.selectable_value(
-                        &mut self.bottom_tab,
-                        BottomTab::Problems,
-                        format!("Problems ({errors})"),
-                    );
-                    ui.selectable_value(&mut self.bottom_tab, BottomTab::Find, "Find");
-                    ui.selectable_value(&mut self.bottom_tab, BottomTab::Run, "Run");
-                    let refs = if self.references.symbol.is_empty() {
-                        "References".to_owned()
-                    } else {
-                        format!("References ({})", self.references.items.len())
-                    };
-                    ui.selectable_value(&mut self.bottom_tab, BottomTab::References, refs);
-                    ui.selectable_value(&mut self.bottom_tab, BottomTab::Terminal, "Terminal");
-                    ui.selectable_value(&mut self.bottom_tab, BottomTab::Tests, "Tests");
-                    ui.selectable_value(&mut self.bottom_tab, BottomTab::Composer, "Composer");
-                    ui.selectable_value(&mut self.bottom_tab, BottomTab::Database, "Database");
-                    for (i, (_, _, title)) in self.plugin_panels().into_iter().enumerate() {
+                if !self.settings.ui.classic_layout {
+                    self.tool_header(ui);
+                } else {
+                    ui.horizontal(|ui| {
+                        let errors = problems.iter().filter(|p| p.is_error).count();
                         ui.selectable_value(
                             &mut self.bottom_tab,
-                            BottomTab::PluginPanel(i as u16),
-                            format!("🧩 {title}"),
+                            BottomTab::Problems,
+                            format!("Problems ({errors})"),
                         );
-                    }
-                    if let Some(title) = self.framework_title() {
-                        ui.selectable_value(&mut self.bottom_tab, BottomTab::Framework, title);
-                    }
-                    ui.selectable_value(&mut self.bottom_tab, BottomTab::Git, "Git");
-                    let dbg = if self.debug.paused_label() {
-                        "Debug ⏸"
-                    } else {
-                        "Debug"
-                    };
-                    ui.selectable_value(&mut self.bottom_tab, BottomTab::Debug, dbg);
-                    ui.selectable_value(&mut self.bottom_tab, BottomTab::Log, "Language Server");
-                });
+                        ui.selectable_value(&mut self.bottom_tab, BottomTab::Find, "Find");
+                        ui.selectable_value(&mut self.bottom_tab, BottomTab::Run, "Run");
+                        let refs = if self.references.symbol.is_empty() {
+                            "References".to_owned()
+                        } else {
+                            format!("References ({})", self.references.items.len())
+                        };
+                        ui.selectable_value(&mut self.bottom_tab, BottomTab::References, refs);
+                        ui.selectable_value(&mut self.bottom_tab, BottomTab::Terminal, "Terminal");
+                        ui.selectable_value(&mut self.bottom_tab, BottomTab::Tests, "Tests");
+                        ui.selectable_value(&mut self.bottom_tab, BottomTab::Composer, "Composer");
+                        ui.selectable_value(&mut self.bottom_tab, BottomTab::Database, "Database");
+                        for (i, (_, _, title)) in self.plugin_panels().into_iter().enumerate() {
+                            ui.selectable_value(
+                                &mut self.bottom_tab,
+                                BottomTab::PluginPanel(i as u16),
+                                format!("🔌 {title}"),
+                            );
+                        }
+                        if let Some(title) = self.framework_title() {
+                            ui.selectable_value(&mut self.bottom_tab, BottomTab::Framework, title);
+                        }
+                        ui.selectable_value(&mut self.bottom_tab, BottomTab::Git, "Git");
+                        let dbg = if self.debug.paused_label() {
+                            "Debug ⏸"
+                        } else {
+                            "Debug"
+                        };
+                        ui.selectable_value(&mut self.bottom_tab, BottomTab::Debug, dbg);
+                        ui.selectable_value(
+                            &mut self.bottom_tab,
+                            BottomTab::Log,
+                            "Language Server",
+                        );
+                    });
+                }
                 ui.separator();
                 match self.bottom_tab {
                     BottomTab::Problems => panels::problems(ui, &problems, &mut goto),
@@ -2707,11 +2747,19 @@ impl eframe::App for PhorgeApp {
             self.handle_completion_keys(ctx);
         }
 
+        let classic = self.settings.ui.classic_layout;
         if self.settings.ui.show_menu_bar {
-            self.menu_bar(ctx);
+            if classic {
+                self.menu_bar(ctx);
+            } else {
+                self.main_toolbar(ctx);
+            }
         }
         if self.settings.ui.show_status_bar {
             self.status_bar(ctx);
+        }
+        if !classic {
+            self.tool_stripe(ctx);
         }
         self.bottom_panel(ctx);
         self.side_panels(ctx);

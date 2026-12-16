@@ -106,6 +106,9 @@ pub struct UiSettings {
     pub bottom_panel_height: f32,
     pub show_status_bar: bool,
     pub show_menu_bar: bool,
+    /// The old layout: a full menu bar and a row of panel tabs, instead of
+    /// the compact toolbar and the tool-window stripe.
+    pub classic_layout: bool,
     /// Corner radius of widgets, in points (0 = square, flat look).
     pub corner_radius: u8,
     /// Restore the previously opened project at startup.
@@ -127,6 +130,7 @@ impl Default for UiSettings {
             bottom_panel_height: 180.0,
             show_status_bar: true,
             show_menu_bar: true,
+            classic_layout: false,
             corner_radius: 4,
             reopen_last_project: true,
         }
