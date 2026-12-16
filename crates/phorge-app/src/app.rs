@@ -730,7 +730,14 @@ impl PhorgeApp {
                                 .get(anchor..od.cursor_byte())
                                 .unwrap_or("")
                                 .to_owned();
-                            items.extend(self.template_items(&od.doc, &prefix));
+                            // Server suggestions first, then built-in ones it lacks.
+                            let mut seen: std::collections::HashSet<String> =
+                                items.iter().map(|i| i.label.clone()).collect();
+                            for it in self.local_completions(od, &prefix) {
+                                if seen.insert(it.label.clone()) {
+                                    items.push(it);
+                                }
+                            }
                             self.completion = (!items.is_empty()).then_some(Completion {
                                 doc,
                                 items,
@@ -955,8 +962,31 @@ impl PhorgeApp {
         Some((u, line, col))
     }
 
+    /// Shows the built-in suggestions at once, and asks the language
+    /// server (if any) for its own, merged in when they arrive.
     fn request_completion(&mut self) {
+        if self.pending_completion.is_some() {
+            return;
+        }
         self.sync_lsp();
+        if let Some(od) = self.docs.get(self.active) {
+            let anchor = word_start(&od.doc.text, od.cursor_byte());
+            let prefix = od
+                .doc
+                .text
+                .get(anchor..od.cursor_byte())
+                .unwrap_or("")
+                .to_owned();
+            let items = self.local_completions(od, &prefix);
+            if self.completion.is_none() && !items.is_empty() {
+                self.completion = Some(Completion {
+                    doc: od.doc.id,
+                    items,
+                    selected: 0,
+                    anchor,
+                });
+            }
+        }
         let Some((u, line, col)) = self.lsp_position() else {
             return;
         };

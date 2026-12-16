@@ -118,6 +118,103 @@ impl PhorgeApp {
             .collect()
     }
 
+    /// Suggestions that need no language server: live templates, keywords,
+    /// project symbols and words of the current file matching `prefix`.
+    pub(super) fn local_completions(
+        &self,
+        od: &crate::editor::OpenDoc,
+        prefix: &str,
+    ) -> Vec<CompletionItem> {
+        let mut items = self.template_items(&od.doc, prefix);
+        let bare = prefix.trim_start_matches('$');
+        // After `->`, `::` or `.` only the language server knows the members.
+        if bare.is_empty() {
+            return items;
+        }
+        // Prefix matches only (case-insensitive): an exact match stays, so
+        // Enter after a finished word keeps it.
+        let lower = bare.to_lowercase();
+        let matches = |w: &str| w.trim_start_matches('$').to_lowercase().starts_with(&lower);
+        let mut seen: std::collections::HashSet<String> =
+            items.iter().map(|i| i.label.clone()).collect();
+        let mut push = |items: &mut Vec<CompletionItem>,
+                        label: &str,
+                        kind: CompletionItemKind,
+                        detail: String| {
+            if items.len() < 400 && matches(label) && seen.insert(label.to_owned()) {
+                items.push(CompletionItem {
+                    label: label.to_owned(),
+                    kind: Some(kind),
+                    detail: Some(detail),
+                    ..Default::default()
+                });
+            }
+        };
+        let lang = od.syntax().map(|s| s.lang());
+        let keywords: &[&str] = match lang {
+            Some(phorge_syntax::Lang::Php) => PHP_KEYWORDS,
+            Some(l) if l.is_script() => JS_KEYWORDS,
+            _ => &[],
+        };
+        for k in keywords {
+            push(&mut items, k, CompletionItemKind::KEYWORD, "keyword".into());
+        }
+        // Project symbols of the same language family.
+        let script = lang.is_some_and(phorge_syntax::Lang::is_script);
+        for s in &self.symbol_index {
+            let same =
+                phorge_syntax::Lang::from_path(&s.path).is_some_and(|l| l.is_script() == script);
+            if !same {
+                continue;
+            }
+            let kind = match s.kind {
+                "class" | "interface" | "trait" | "enum" => CompletionItemKind::CLASS,
+                "method" => CompletionItemKind::METHOD,
+                "function" => CompletionItemKind::FUNCTION,
+                "constant" => CompletionItemKind::CONSTANT,
+                "property" => CompletionItemKind::PROPERTY,
+                _ => CompletionItemKind::TEXT,
+            };
+            let file = s
+                .path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            push(&mut items, &s.name, kind, format!("{} · {file}", s.kind));
+        }
+        // Words already in this file (variables keep their `$`).
+        let text = &od.doc.text;
+        let cur = od.cursor_byte();
+        let mut start = None;
+        for (i, c) in text
+            .char_indices()
+            .chain(std::iter::once((text.len(), ' ')))
+        {
+            let word_char = c.is_alphanumeric() || c == '_' || (c == '$' && start.is_none());
+            match (word_char, start) {
+                (true, None) => start = Some(i),
+                (false, Some(st)) => {
+                    start = None;
+                    let w = &text[st..i];
+                    // Skip the word being typed and short or numeric words.
+                    if !(st..=i).contains(&cur)
+                        && w.trim_start_matches('$').len() >= 3
+                        && !w.starts_with(|c: char| c.is_ascii_digit())
+                    {
+                        push(
+                            &mut items,
+                            w,
+                            CompletionItemKind::TEXT,
+                            "word in file".into(),
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+        items
+    }
+
     /// Ctrl+J: the templates for this file, filtered by what is typed.
     pub(super) fn open_template_list(&mut self) {
         let Some(od) = self.docs.get(self.active) else {
@@ -143,3 +240,137 @@ impl PhorgeApp {
         });
     }
 }
+
+const PHP_KEYWORDS: &[&str] = &[
+    "abstract",
+    "array",
+    "break",
+    "case",
+    "catch",
+    "class",
+    "clone",
+    "const",
+    "continue",
+    "declare",
+    "default",
+    "echo",
+    "else",
+    "elseif",
+    "enum",
+    "extends",
+    "false",
+    "final",
+    "finally",
+    "fn",
+    "for",
+    "foreach",
+    "function",
+    "global",
+    "if",
+    "implements",
+    "include",
+    "include_once",
+    "instanceof",
+    "insteadof",
+    "interface",
+    "isset",
+    "list",
+    "match",
+    "namespace",
+    "new",
+    "null",
+    "private",
+    "protected",
+    "public",
+    "readonly",
+    "require",
+    "require_once",
+    "return",
+    "static",
+    "switch",
+    "throw",
+    "trait",
+    "true",
+    "try",
+    "unset",
+    "use",
+    "while",
+    "yield",
+    "string",
+    "int",
+    "float",
+    "bool",
+    "void",
+    "mixed",
+    "never",
+    "iterable",
+    "callable",
+    "object",
+    "self",
+    "parent",
+    "$this",
+];
+
+const JS_KEYWORDS: &[&str] = &[
+    "async",
+    "await",
+    "break",
+    "case",
+    "catch",
+    "class",
+    "const",
+    "continue",
+    "default",
+    "delete",
+    "do",
+    "else",
+    "export",
+    "extends",
+    "false",
+    "finally",
+    "for",
+    "from",
+    "function",
+    "if",
+    "import",
+    "in",
+    "instanceof",
+    "let",
+    "new",
+    "null",
+    "return",
+    "static",
+    "super",
+    "switch",
+    "this",
+    "throw",
+    "true",
+    "try",
+    "typeof",
+    "undefined",
+    "var",
+    "void",
+    "while",
+    "yield",
+    "interface",
+    "type",
+    "enum",
+    "implements",
+    "readonly",
+    "keyof",
+    "as",
+    "string",
+    "number",
+    "boolean",
+    "unknown",
+    "never",
+    "any",
+    "Promise",
+    "console",
+    "useState",
+    "useEffect",
+    "useMemo",
+    "useCallback",
+    "useRef",
+    "useContext",
+];

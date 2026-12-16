@@ -1170,12 +1170,37 @@ impl OpenDoc {
                 })
                 .collect()
         });
-        if single == Some('$') || self.typed_trigger() {
+        if single == Some('$')
+            || self.typed_trigger()
+            || single.is_some_and(|c| self.word_trigger(c))
+        {
             out.completion_trigger = true;
         }
         if matches!(single, Some('(' | ',')) {
             out.signature_trigger = true;
         }
+    }
+
+    /// Completion as you type: a letter of a word (not in a comment or a
+    /// string), or `.` in JavaScript / TypeScript.
+    fn word_trigger(&self, c: char) -> bool {
+        let script = self.syntax.as_ref().is_some_and(|s| s.lang().is_script());
+        if c == '.' {
+            return script;
+        }
+        if !(c.is_alphabetic() || c == '_') {
+            return false;
+        }
+        let cur = self.cursor_byte();
+        let in_text = self.spans.iter().any(|s| {
+            s.start < cur
+                && cur <= s.end
+                && matches!(
+                    s.kind,
+                    phorge_syntax::HighlightKind::Comment | phorge_syntax::HighlightKind::String
+                )
+        });
+        !in_text && (self.syntax.is_some() || self.doc.path.is_some())
     }
 
     fn typed_trigger(&self) -> bool {
