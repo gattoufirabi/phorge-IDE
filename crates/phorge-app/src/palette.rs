@@ -46,6 +46,8 @@ pub struct PaletteData<'a> {
     pub keymap: &'a Keymap,
     /// Server results for the current `#` query, then the offline index.
     pub workspace_symbols: [&'a [WsSymbol]; 2],
+    /// Recently used files, most recent first.
+    pub recent: &'a [PathBuf],
     /// Plugin commands: (id, label).
     pub plugin_commands: &'a [(String, String)],
 }
@@ -236,6 +238,24 @@ impl Palette {
                     result: PaletteResult::Line(n.saturating_sub(1)),
                 })
                 .into_iter()
+                .collect()
+        } else if q.trim().is_empty() && !data.recent.is_empty() {
+            let n = data.recent.len();
+            data.recent
+                .iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    let rel = data.root.and_then(|r| p.strip_prefix(r).ok()).unwrap_or(p);
+                    Entry {
+                        label: p
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                        detail: format!("recent · {}", rel.to_string_lossy().replace('\\', "/")),
+                        score: (n - i) as i64,
+                        result: PaletteResult::File(p.clone()),
+                    }
+                })
                 .collect()
         } else {
             data.files

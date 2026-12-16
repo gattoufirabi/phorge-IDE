@@ -113,6 +113,11 @@ pub struct PhorgeApp {
     terminal: Option<Terminal>,
     tests: TestState,
     plugins: Vec<phorge_config::Plugin>,
+    /// Navigation history (file, byte) and the position in it.
+    nav: Vec<(PathBuf, usize)>,
+    nav_pos: usize,
+    /// Recently active files, most recent first.
+    recent: Vec<PathBuf>,
     composer_scripts: Option<Vec<String>>,
 }
 
@@ -184,12 +189,23 @@ impl PhorgeApp {
             terminal: None,
             tests: TestState::default(),
             plugins: Vec::new(),
+            nav: Vec::new(),
+            nav_pos: 0,
+            recent: Vec::new(),
             composer_scripts: None,
         };
         app.reload_config_dependents(&cc.egui_ctx);
 
         // Startup: explicit CLI path wins, else the last session.
         let state = app.store.load_state();
+        app.recent = state
+            .get("recent_files")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(PathBuf::from))
+            .filter(|p| p.is_file())
+            .collect();
         match initial_path {
             Some(p) if p.is_dir() => app.open_project(p),
             Some(p) => {
@@ -410,10 +426,80 @@ impl PhorgeApp {
     }
 
     fn goto(&mut self, path: &Path, line: usize) {
+        self.push_nav();
         self.open_file(path);
         if let Some(od) = self.active_doc() {
             od.goto_line(line);
         }
+    }
+
+    // ----- navigation history ----------------------------------------------
+
+    fn current_location(&self) -> Option<(PathBuf, usize)> {
+        let od = self.docs.get(self.active)?;
+        Some((od.doc.path.clone()?, od.cursor_byte()))
+    }
+
+    /// Records the current place before a jump.
+    fn push_nav(&mut self) {
+        let Some(loc) = self.current_location() else {
+            return;
+        };
+        self.nav.truncate(self.nav_pos);
+        if self.nav.last() != Some(&loc) {
+            self.nav.push(loc);
+        }
+        if self.nav.len() > 100 {
+            self.nav.remove(0);
+        }
+        self.nav_pos = self.nav.len();
+    }
+
+    fn nav_jump(&mut self, (path, byte): (PathBuf, usize)) {
+        self.open_file(&path);
+        if let Some(od) = self.active_doc() {
+            od.goto_byte(byte);
+        }
+    }
+
+    fn nav_back(&mut self) {
+        if self.nav_pos == self.nav.len() {
+            // Remember where we are so Forward can return here.
+            if let Some(loc) = self.current_location()
+                && self.nav.last() != Some(&loc)
+            {
+                self.nav.push(loc);
+            }
+            self.nav_pos = self.nav.len().saturating_sub(1);
+        }
+        if self.nav_pos == 0 {
+            return;
+        }
+        self.nav_pos -= 1;
+        let loc = self.nav[self.nav_pos].clone();
+        self.nav_jump(loc);
+    }
+
+    fn nav_forward(&mut self) {
+        if self.nav_pos + 1 >= self.nav.len() {
+            return;
+        }
+        self.nav_pos += 1;
+        let loc = self.nav[self.nav_pos].clone();
+        self.nav_jump(loc);
+    }
+
+    /// Moves the active file to the front of the recent list.
+    fn track_recent(&mut self) {
+        let Some(p) = self.docs.get(self.active).and_then(|d| d.doc.path.clone()) else {
+            return;
+        };
+        if self.recent.first() == Some(&p) {
+            return;
+        }
+        self.recent.retain(|r| r != &p);
+        self.recent.insert(0, p);
+        self.recent.truncate(30);
     }
 
     // ----- language server -------------------------------------------------
@@ -518,6 +604,7 @@ impl PhorgeApp {
                         match locations.first() {
                             Some(loc) => {
                                 if let Some(path) = uri::to_path(&loc.uri) {
+                                    self.push_nav();
                                     self.open_file(&path);
                                     if let Some(od) = self.active_doc() {
                                         let text = &od.doc.text;
@@ -1179,6 +1266,22 @@ impl PhorgeApp {
                 .for_each(OpenDoc::duplicate_line),
             "editor.delete_line" => self.active_doc().into_iter().for_each(OpenDoc::delete_line),
             "editor.undo" => self.active_doc().into_iter().for_each(OpenDoc::undo),
+            "editor.move_line_up" => self.active_doc().into_iter().for_each(|d| d.move_lines(-1)),
+            "editor.move_line_down" => self.active_doc().into_iter().for_each(|d| d.move_lines(1)),
+            "editor.fold" => self
+                .active_doc()
+                .into_iter()
+                .for_each(OpenDoc::fold_at_caret),
+            "editor.unfold" => self
+                .active_doc()
+                .into_iter()
+                .for_each(OpenDoc::unfold_at_caret),
+            "editor.fold_all" => self.active_doc().into_iter().for_each(OpenDoc::fold_all),
+            "editor.unfold_all" => self.active_doc().into_iter().for_each(OpenDoc::unfold_all),
+            "view.word_wrap" => self.settings.editor.word_wrap = !self.settings.editor.word_wrap,
+            "navigate.back" => self.nav_back(),
+            "navigate.forward" => self.nav_forward(),
+            "navigate.recent" => self.palette.open(""),
             "editor.redo" => self.active_doc().into_iter().for_each(OpenDoc::redo),
             "editor.add_caret_above" => self.active_doc().into_iter().for_each(|d| d.add_caret(-1)),
             "editor.add_caret_below" => self.active_doc().into_iter().for_each(|d| d.add_caret(1)),
@@ -1470,6 +1573,12 @@ impl PhorgeApp {
                         "editor.redo",
                         "editor.duplicate_line",
                         "editor.delete_line",
+                        "editor.move_line_up",
+                        "editor.move_line_down",
+                        "editor.fold",
+                        "editor.unfold",
+                        "editor.fold_all",
+                        "editor.unfold_all",
                         "editor.add_caret_above",
                         "editor.add_caret_below",
                         "editor.select_next_occurrence",
@@ -1486,6 +1595,9 @@ impl PhorgeApp {
                         "navigate.symbol",
                         "navigate.line",
                         "navigate.workspace_symbol",
+                        "navigate.recent",
+                        "navigate.back",
+                        "navigate.forward",
                         "navigate.definition",
                         "editor.hover",
                     ] {
@@ -1498,6 +1610,7 @@ impl PhorgeApp {
                         "view.project_panel",
                         "view.structure_panel",
                         "view.bottom_panel",
+                        "view.word_wrap",
                         "view.terminal",
                         "view.git",
                         "view.tests",
@@ -1902,6 +2015,7 @@ impl PhorgeApp {
                 settings: &self.settings.editor,
                 breakpoints: path.as_ref().and_then(|p| self.debug.breakpoints.get(p)),
                 exec_line,
+                git_marks: None,
             };
             if let Some(od) = self.docs.get_mut(self.active) {
                 let out = od.show(ui, &style, popup_open);
@@ -2025,6 +2139,12 @@ impl PhorgeApp {
             .filter_map(|d| d.doc.path.as_ref().map(|p| p.display().to_string().into()))
             .collect();
         state.insert("open_files".into(), toml::Value::Array(files));
+        let recent: Vec<toml::Value> = self
+            .recent
+            .iter()
+            .map(|p| p.display().to_string().into())
+            .collect();
+        state.insert("recent_files".into(), toml::Value::Array(recent));
         if let Err(e) = self.store.save_state(&state) {
             log::warn!("cannot save session: {e}");
         }
@@ -2035,6 +2155,7 @@ impl eframe::App for PhorgeApp {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.poll_config(ctx);
         self.poll_lsp(ctx);
+        self.track_recent();
         self.poll_debug(ctx);
         self.poll_tasks();
 
@@ -2069,6 +2190,13 @@ impl eframe::App for PhorgeApp {
         let outline: &[phorge_syntax::OutlineItem] =
             self.docs.get(self.active).map_or(&[], |d| &d.outline);
         let plugin_commands = self.plugin_commands();
+        let current = self.docs.get(self.active).and_then(|d| d.doc.path.clone());
+        let recent: Vec<PathBuf> = self
+            .recent
+            .iter()
+            .filter(|p| Some(*p) != current.as_ref())
+            .cloned()
+            .collect();
         let data = PaletteData {
             files: self.project.as_ref().map_or(&[], |p| &p.tree.files),
             root: self.project.as_ref().map(|p| p.root.as_path()),
@@ -2076,6 +2204,7 @@ impl eframe::App for PhorgeApp {
             keymap: &self.keymap,
             workspace_symbols: [&self.ws_results, &self.symbol_index],
             plugin_commands: &plugin_commands,
+            recent: &recent,
         };
         if let Some(result) = self.palette.show(ctx, &data) {
             match result {
@@ -2083,6 +2212,7 @@ impl eframe::App for PhorgeApp {
                 PaletteResult::Plugin(id) => self.run_command(ctx, &id),
                 PaletteResult::File(p) => self.open_file(&p),
                 PaletteResult::Symbol(b) => {
+                    self.push_nav();
                     self.active_doc().into_iter().for_each(|d| d.goto_byte(b))
                 }
                 PaletteResult::Location(path, line) => self.goto(&path, line),

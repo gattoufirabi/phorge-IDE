@@ -20,7 +20,7 @@ use phorge_config::{EditorSettings, Theme};
 use phorge_core::Document;
 use phorge_core::edit::{self, EditKind, History, Sel, Transaction};
 use phorge_core::text::{LineIndex, char_to_byte};
-use phorge_syntax::{HighlightSpan, OutlineItem, SyntaxTree, TemplateLang};
+use phorge_syntax::{HighlightKind, HighlightSpan, OutlineItem, SyntaxTree, TemplateLang};
 
 use crate::theme::c32;
 
@@ -60,6 +60,35 @@ pub struct EditorStyle<'a> {
     pub breakpoints: Option<&'a std::collections::BTreeSet<usize>>,
     /// 1-based line where the debugger is paused.
     pub exec_line: Option<usize>,
+    /// Lines changed since the last commit (1-based).
+    pub git_marks: Option<&'a std::collections::HashMap<usize, LineChange>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineChange {
+    Added,
+    Modified,
+    /// Lines were removed just below this one.
+    Deleted,
+}
+
+/// One visual row: a whole line, or one wrapped segment of it.
+#[derive(Debug, Clone, Copy)]
+struct Row {
+    line: usize,
+    start: usize,
+    end: usize,
+    /// The lines after this one are folded away.
+    folded: bool,
+}
+
+/// A foldable region: lines `first + 1 ..= last` can be hidden.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Fold {
+    /// Byte of the opening bracket or comment, identifying the region.
+    anchor: usize,
+    first: usize,
+    last: usize,
 }
 
 enum Drag {
@@ -100,6 +129,14 @@ pub struct OpenDoc {
     /// Find-bar matches (sorted byte ranges) and the focused one.
     search_hits: Vec<Range<usize>>,
     search_current: Option<usize>,
+    rows: Vec<Row>,
+    rows_key: Option<(i32, usize, u64, usize)>,
+    /// Wrap width in columns (0 = no wrap).
+    wrap_cols: usize,
+    folds: Vec<Fold>,
+    /// Anchors of folded regions.
+    folded: std::collections::BTreeSet<usize>,
+    fold_gen: u64,
 }
 
 impl OpenDoc {
@@ -129,6 +166,12 @@ impl OpenDoc {
             now: 0.0,
             search_hits: Vec::new(),
             search_current: None,
+            rows: Vec::new(),
+            rows_key: None,
+            wrap_cols: 0,
+            folds: Vec::new(),
+            folded: std::collections::BTreeSet::new(),
+            fold_gen: 0,
         };
         this.sync();
         this
@@ -185,6 +228,7 @@ impl OpenDoc {
         {
             self.spans = phorge_syntax::highlight_template(&self.doc.text, lang);
         }
+        self.folds = compute_folds(&self.doc.text, &self.spans, &self.lines);
         self.refresh_structure();
     }
 
@@ -403,8 +447,233 @@ impl OpenDoc {
         });
         self.sels = sels;
         self.goal_cols = None;
+        if !self.folded.is_empty() {
+            let mut sorted = edits.to_vec();
+            sorted.sort_by_key(|(r, _)| (r.start, r.end));
+            self.folded = self.folded.iter().map(|&a| map_pos(a, &sorted)).collect();
+        }
         self.doc.mark_changed();
         self.ensure_lines();
+    }
+
+    // ----- visual rows: folding and soft wrap ----------------------------------------
+
+    /// Rebuilds the visual rows if text, folds or wrap width changed.
+    fn ensure_rows(&mut self) {
+        self.sync();
+        // A caret inside a folded region unfolds it.
+        let heads: Vec<usize> = self.sels.iter().map(|s| self.line_of(s.head)).collect();
+        let keep: std::collections::BTreeSet<usize> = self
+            .folds
+            .iter()
+            .filter(|f| self.folded.contains(&f.anchor))
+            .filter(|f| !heads.iter().any(|&h| h > f.first && h <= f.last))
+            .map(|f| f.anchor)
+            .collect();
+        if keep != self.folded {
+            self.folded = keep;
+            self.fold_gen += 1;
+        }
+        let key = (
+            self.doc.version,
+            self.doc.text.len(),
+            self.fold_gen,
+            self.wrap_cols,
+        );
+        if self.rows_key == Some(key) {
+            return;
+        }
+        self.rows_key = Some(key);
+        let hidden: std::collections::BTreeMap<usize, usize> = self
+            .folds
+            .iter()
+            .filter(|f| self.folded.contains(&f.anchor))
+            .map(|f| (f.first, f.last))
+            .collect();
+        self.rows.clear();
+        let mut line = 0;
+        while line < self.lines.len() {
+            let r = self.line_range(line);
+            for seg in wrap_segments(&self.doc.text[r.clone()], self.wrap_cols) {
+                self.rows.push(Row {
+                    line,
+                    start: r.start + seg.start,
+                    end: r.start + seg.end,
+                    folded: false,
+                });
+            }
+            match hidden.get(&line) {
+                Some(&last) => {
+                    if let Some(row) = self.rows.last_mut() {
+                        row.folded = true;
+                    }
+                    line = last + 1;
+                }
+                None => line += 1,
+            }
+        }
+    }
+
+    fn row_of(&self, byte: usize) -> usize {
+        self.rows
+            .partition_point(|r| r.start <= byte)
+            .saturating_sub(1)
+    }
+
+    /// Byte at char column `col` of a row (kept on the row when wrapped).
+    fn byte_in_row(&self, row: Row, col: usize) -> usize {
+        let seg = &self.doc.text[row.start..row.end];
+        let n = seg.chars().count();
+        let wrapped = row.end != self.line_range(row.line).end;
+        let col = if wrapped {
+            col.min(n.saturating_sub(1))
+        } else {
+            col.min(n)
+        };
+        row.start + char_to_byte(seg, col)
+    }
+
+    pub fn toggle_fold_line(&mut self, line: usize) {
+        if let Some(f) = self.folds.iter().find(|f| f.first == line).copied() {
+            if !self.folded.remove(&f.anchor) {
+                self.fold(f);
+            }
+            self.fold_gen += 1;
+        }
+    }
+
+    fn fold(&mut self, f: Fold) {
+        self.folded.insert(f.anchor);
+        // Carets inside move to the end of the header line.
+        let end = self.line_range(f.first).end;
+        for s in &mut self.sels {
+            let l = self
+                .lines
+                .partition_point(|&st| st <= s.head)
+                .saturating_sub(1);
+            if l > f.first && l <= f.last {
+                *s = Sel::caret(end);
+            }
+        }
+        edit::normalize(&mut self.sels);
+        self.fold_gen += 1;
+    }
+
+    /// Folds the innermost region around the caret.
+    pub fn fold_at_caret(&mut self) {
+        self.ensure_rows();
+        let l = self.line_of(self.primary().head);
+        let inner = self
+            .folds
+            .iter()
+            .filter(|f| f.first <= l && l <= f.last + 1 && !self.folded.contains(&f.anchor))
+            .min_by_key(|f| f.last - f.first)
+            .copied();
+        if let Some(f) = inner {
+            self.fold(f);
+        }
+    }
+
+    pub fn unfold_at_caret(&mut self) {
+        self.ensure_rows();
+        let l = self.line_of(self.primary().head);
+        let hit = self
+            .folds
+            .iter()
+            .filter(|f| self.folded.contains(&f.anchor) && f.first <= l && l <= f.last + 1)
+            .min_by_key(|f| f.last - f.first)
+            .copied();
+        if let Some(f) = hit {
+            self.folded.remove(&f.anchor);
+            self.fold_gen += 1;
+        }
+    }
+
+    pub fn fold_all(&mut self) {
+        self.ensure_rows();
+        let l = self.line_of(self.primary().head);
+        // Keep the caret visible: put it on its outermost region's header.
+        if let Some(outer) = self
+            .folds
+            .iter()
+            .filter(|f| f.first < l && l <= f.last)
+            .max_by_key(|f| f.last - f.first)
+        {
+            self.sels = vec![Sel::caret(self.line_range(outer.first).end)];
+        }
+        let all: Vec<Fold> = self.folds.clone();
+        for f in all {
+            self.fold(f);
+        }
+    }
+
+    pub fn unfold_all(&mut self) {
+        self.folded.clear();
+        self.fold_gen += 1;
+    }
+
+    /// Moves the lines of every selection up (`-1`) or down (`1`).
+    pub fn move_lines(&mut self, dir: isize) {
+        self.ensure_lines();
+        let mut blocks: Vec<(usize, usize)> = Vec::new();
+        for (a, b) in self.sel_blocks() {
+            match blocks.last_mut() {
+                Some(last) if a <= last.1 + 1 => last.1 = last.1.max(b),
+                _ => blocks.push((a, b)),
+            }
+        }
+        let n = self.lines.len();
+        if blocks.is_empty()
+            || (dir < 0 && blocks[0].0 == 0)
+            || (dir > 0 && blocks.last().is_some_and(|b| b.1 + 1 >= n))
+        {
+            return;
+        }
+        let text = &self.doc.text;
+        let mut edits = Vec::new();
+        let mut shifts: Vec<(Range<usize>, isize)> = Vec::new();
+        for &(a, b) in &blocks {
+            let block = self.block_range((a, b));
+            if dir < 0 {
+                let other = self.line_range(a - 1);
+                let new = format!(
+                    "{}
+{}",
+                    &text[block.clone()],
+                    &text[other.clone()]
+                );
+                shifts.push((block.start..block.end + 1, -((other.len() + 1) as isize)));
+                edits.push((other.start..block.end, new));
+            } else {
+                let other = self.line_range(b + 1);
+                let new = format!(
+                    "{}
+{}",
+                    &text[other.clone()],
+                    &text[block.clone()]
+                );
+                shifts.push((block.start..block.end + 1, (other.len() + 1) as isize));
+                edits.push((block.start..other.end, new));
+            }
+        }
+        let sels: Vec<Sel> = self
+            .sels
+            .iter()
+            .map(|s| {
+                let d = shifts
+                    .iter()
+                    .find(|(r, _)| r.contains(&s.head) || r.contains(&s.anchor))
+                    .map_or(0, |(_, d)| *d);
+                let m = |p: usize| p.saturating_add_signed(d);
+                Sel {
+                    anchor: m(s.anchor),
+                    head: m(s.head),
+                }
+            })
+            .collect();
+        self.commit(&edits, EditKind::Other, |_, _| sels);
+        self.reveal = Some(None);
+        self.sync();
     }
 
     // ----- multi-cursor commands --------------------------------------------------
@@ -1068,23 +1337,34 @@ impl OpenDoc {
     }
 
     fn move_vertical(&mut self, delta: isize, extend: bool) {
+        self.ensure_rows();
         if self
             .goal_cols
             .as_ref()
             .is_none_or(|g| g.len() != self.sels.len())
         {
-            self.goal_cols = Some(self.sels.iter().map(|s| self.col_of(s.head)).collect());
+            self.goal_cols = Some(
+                self.sels
+                    .iter()
+                    .map(|s| {
+                        let r = self.rows[self.row_of(s.head)];
+                        self.doc.text[r.start..s.head.clamp(r.start, r.end)]
+                            .chars()
+                            .count()
+                    })
+                    .collect(),
+            );
         }
         let goals = self.goal_cols.clone().unwrap_or_default();
-        let last = self.lines.len() - 1;
+        let last = self.rows.len() - 1;
         let sels: Vec<Sel> = self
             .sels
             .iter()
             .zip(&goals)
             .map(|(&s, &goal)| {
-                let line = self.line_of(s.head);
-                let h = match line.checked_add_signed(delta) {
-                    Some(l) if l <= last => self.byte_at(l, goal),
+                let ri = self.row_of(s.head);
+                let h = match ri.checked_add_signed(delta) {
+                    Some(t) if t <= last => self.byte_in_row(self.rows[t], goal),
                     _ if delta < 0 => 0,
                     _ => self.doc.text.len(),
                 };
@@ -1250,11 +1530,19 @@ impl OpenDoc {
         let row_h = ui.fonts(|f| f.row_height(&font));
         let n_lines = self.lines.len();
         let gutter_w = if settings.line_numbers {
-            (n_lines.to_string().len().max(3) as f32 + 2.5) * char_w
+            (n_lines.to_string().len().max(3) as f32 + 3.5) * char_w
         } else {
-            char_w * 2.0
+            char_w * 3.0
         };
         let text_left = gutter_w + 8.0;
+        self.wrap_cols = if settings.word_wrap {
+            (((ui.available_width() - text_left - 20.0) / char_w).floor() as usize).max(20)
+        } else {
+            0
+        };
+        self.ensure_rows();
+        let n_rows = self.rows.len().max(1);
+        let bracket = matching_bracket(&self.doc.text, &self.spans, self.primary().head);
 
         let diags: Vec<(Range<usize>, Color32)> = {
             let text = &self.doc.text;
@@ -1290,16 +1578,21 @@ impl OpenDoc {
             .id_salt(("scroll", self.doc.id))
             .auto_shrink([false, false]);
         scroll.show_viewport(ui, |ui, viewport| {
+            let width = if self.wrap_cols > 0 {
+                ui.available_width()
+            } else {
+                (text_left + (self.longest_line as f32 + 4.0) * char_w).max(ui.available_width())
+            };
             let content = vec2(
-                (text_left + (self.longest_line as f32 + 4.0) * char_w).max(ui.available_width()),
-                n_lines as f32 * row_h + (ui.available_height() * 0.5).max(row_h * 4.0),
+                width,
+                n_rows as f32 * row_h + (ui.available_height() * 0.5).max(row_h * 4.0),
             );
             let (rect, _) = ui.allocate_exact_size(content, Sense::hover());
             let origin = rect.min;
             let text_x = origin.x + text_left;
             let visible = viewport.translate(origin.to_vec2());
-            let first = ((viewport.min.y / row_h).floor().max(0.0) as usize).min(n_lines - 1);
-            let last = ((viewport.max.y / row_h).ceil() as usize).min(n_lines);
+            let first = ((viewport.min.y / row_h).floor().max(0.0) as usize).min(n_rows - 1);
+            let last = ((viewport.max.y / row_h).ceil() as usize).min(self.rows.len());
             self.page_lines = (viewport.height() / row_h) as usize;
 
             // ----- mouse -----
@@ -1315,22 +1608,33 @@ impl OpenDoc {
                     i.modifiers,
                 )
             });
+            let row_at =
+                |p: Pos2| (((p.y - origin.y) / row_h).floor().max(0.0) as usize).min(n_rows - 1);
             let hit = |me: &Self, ui: &Ui, p: Pos2| -> usize {
-                let line = (((p.y - origin.y) / row_h).floor().max(0.0) as usize).min(n_lines - 1);
-                let r = me.line_range(line);
-                let galley = ui.fonts(|f| f.layout_job(paint.job(&me.doc.text, r.clone())));
+                let Some(row) = me.rows.get(row_at(p)).copied() else {
+                    return me.doc.text.len();
+                };
+                let galley =
+                    ui.fonts(|f| f.layout_job(paint.job(&me.doc.text, row.start..row.end)));
                 let ci = galley
                     .cursor_from_pos(vec2(p.x - text_x, row_h * 0.5))
                     .index;
-                r.start + char_to_byte(&me.doc.text[r], ci)
+                me.byte_in_row(row, ci)
             };
             let col_at = |p: Pos2| ((p.x - text_x) / char_w).round().max(0.0) as usize;
-            let line_at =
-                |p: Pos2| (((p.y - origin.y) / row_h).floor().max(0.0) as usize).min(n_lines - 1);
+            let line_at = |me: &Self, p: Pos2| me.rows.get(row_at(p)).map_or(0, |r| r.line);
             let in_gutter = pos.is_some_and(|p| p.x < visible.left() + gutter_w);
+            let in_fold_zone = pos.is_some_and(|p| p.x >= visible.left() + gutter_w - char_w * 1.5);
             if let Some(p) = pos.filter(|_| in_gutter) {
                 if pressed && resp.hovered() {
-                    out.gutter_click = Some(line_at(p) + 1);
+                    let row = self.rows.get(row_at(p)).copied();
+                    let line = row.map_or(0, |r| r.line);
+                    let starts_line = row.is_some_and(|r| r.start == self.lines[r.line]);
+                    if in_fold_zone && starts_line && self.folds.iter().any(|f| f.first == line) {
+                        self.toggle_fold_line(line);
+                    } else {
+                        out.gutter_click = Some(line + 1);
+                    }
                 }
             } else if let Some(p) = pos {
                 if pressed && resp.hovered() {
@@ -1343,7 +1647,7 @@ impl OpenDoc {
                         self.drag = None;
                     } else if mods.alt {
                         self.drag = Some(Drag::Column {
-                            line: line_at(p),
+                            line: line_at(self, p),
                             col: col_at(p),
                         });
                         self.sels = vec![Sel::caret(b)];
@@ -1362,7 +1666,7 @@ impl OpenDoc {
                             self.sels = vec![Sel { anchor, head: h }];
                         }
                         Some(Drag::Column { line, col }) => {
-                            let (l2, c2) = (line_at(p), col_at(p));
+                            let (l2, c2) = (line_at(self, p), col_at(p));
                             let lines: Vec<usize> = if l2 >= line {
                                 (line..=l2).collect()
                             } else {
@@ -1390,7 +1694,7 @@ impl OpenDoc {
                 // Gutter clicks never move the caret.
             } else if resp.triple_clicked() {
                 if let Some(p) = pos {
-                    let l = line_at(p);
+                    let l = line_at(self, p);
                     let end = self
                         .lines
                         .get(l + 1)
@@ -1415,6 +1719,10 @@ impl OpenDoc {
             if std::mem::take(&mut self.request_focus) {
                 resp.request_focus();
             }
+            // Clicks may have moved carets into folded lines.
+            self.ensure_rows();
+            let last = last.min(self.rows.len());
+            let first = first.min(last);
 
             // ----- painting -----
             let painter = ui.painter_at(visible);
@@ -1423,17 +1731,22 @@ impl OpenDoc {
             let focused = resp.has_focus();
             let sel_color = c32(colors.selection);
             let caret_color = c32(colors.text);
+            let muted = c32(colors.text_muted);
 
-            if settings.ruler_column > 0 {
+            if settings.ruler_column > 0 && self.wrap_cols == 0 {
                 let x = text_x + settings.ruler_column as f32 * char_w;
                 painter.line_segment(
                     [pos2(x, visible.top()), pos2(x, visible.bottom())],
                     Stroke::new(1.0_f32, c32(colors.border)),
                 );
             }
-            for line in first..last {
-                let y = origin.y + line as f32 * row_h;
-                let r = self.line_range(line);
+            for ri in first..last {
+                let row = self.rows[ri];
+                let line = row.line;
+                let y = origin.y + ri as f32 * row_h;
+                let r = row.start..row.end;
+                let line_end = self.line_range(line).end;
+                let last_segment = row.end == line_end;
                 let galley = ui.fonts(|f| f.layout_job(paint.job(&self.doc.text, r.clone())));
                 let x_of = |byte: usize| -> f32 {
                     let ci = self.doc.text[r.start..byte.clamp(r.start, r.end)]
@@ -1464,7 +1777,7 @@ impl OpenDoc {
                     }
                     let x0 = x_of(sr.start.max(r.start));
                     let mut x1 = x_of(sr.end.min(r.end));
-                    if sr.end > r.end {
+                    if sr.end > r.end && last_segment {
                         x1 += char_w * 0.5; // the newline is selected too
                     }
                     painter.rect_filled(
@@ -1473,9 +1786,44 @@ impl OpenDoc {
                         sel_color,
                     );
                 }
+                if let Some((a, b)) = bracket {
+                    for at in [a, b] {
+                        if r.contains(&at) {
+                            let x0 = x_of(at);
+                            let x1 = x_of(next_boundary(&self.doc.text, at).min(r.end).max(at + 1));
+                            painter.rect_stroke(
+                                Rect::from_x_y_ranges(
+                                    x0..=x1.max(x0 + char_w),
+                                    y + 1.0..=y + row_h - 1.0,
+                                ),
+                                2.0,
+                                Stroke::new(1.0_f32, accent),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                    }
+                }
+                let text_w = galley.size().x;
                 painter.galley(pos2(text_x, y), galley.clone(), c32(colors.text));
+                if row.folded {
+                    let at = pos2(text_x + text_w + char_w, y + 1.0);
+                    let label = Rect::from_min_size(at, vec2(char_w * 3.5, row_h - 2.0));
+                    painter.rect_filled(label, 3.0, muted.gamma_multiply(0.25));
+                    painter.text(
+                        label.center(),
+                        Align2::CENTER_CENTER,
+                        "...",
+                        font.clone(),
+                        muted,
+                    );
+                }
                 for s in &self.sels {
-                    if (r.start..=r.end).contains(&s.head) && self.line_of(s.head) == line {
+                    let on_row = if last_segment {
+                        (r.start..=r.end).contains(&s.head)
+                    } else {
+                        r.contains(&s.head)
+                    };
+                    if on_row && self.line_of(s.head) == line {
                         let x = x_of(s.head);
                         let cr = Rect::from_x_y_ranges(x - 1.0..=x + 1.0, y..=y + row_h);
                         if focused {
@@ -1500,11 +1848,16 @@ impl OpenDoc {
             for (r, c) in diags.iter().rev() {
                 marker.insert(self.line_of(r.start.min(self.doc.text.len())), *c);
             }
-            for line in first..last {
-                let y = origin.y + line as f32 * row_h;
+            for ri in first..last {
+                let row = self.rows[ri];
+                let line = row.line;
+                if row.start != self.lines[line] {
+                    continue; // wrapped continuation row
+                }
+                let y = origin.y + ri as f32 * row_h;
                 if settings.line_numbers {
                     painter.text(
-                        pos2(gx + gutter_w - char_w, y),
+                        pos2(gx + gutter_w - char_w * 1.5, y),
                         Align2::RIGHT_TOP,
                         (line + 1).to_string(),
                         font.clone(),
@@ -1514,6 +1867,32 @@ impl OpenDoc {
                             c32(colors.gutter)
                         },
                     );
+                }
+                if self.folds.iter().any(|f| f.first == line) {
+                    let folded = self
+                        .rows
+                        .get(ri..)
+                        .and_then(|rs| rs.iter().take_while(|r| r.line == line).last())
+                        .is_some_and(|r| r.folded);
+                    let (cx, cy, h) = (gx + gutter_w - char_w * 0.7, y + row_h * 0.5, row_h * 0.22);
+                    let tri = if folded {
+                        vec![
+                            pos2(cx - h * 0.6, cy - h),
+                            pos2(cx + h * 0.8, cy),
+                            pos2(cx - h * 0.6, cy + h),
+                        ]
+                    } else {
+                        vec![
+                            pos2(cx - h, cy - h * 0.6),
+                            pos2(cx + h, cy - h * 0.6),
+                            pos2(cx, cy + h * 0.8),
+                        ]
+                    };
+                    painter.add(egui::Shape::convex_polygon(
+                        tri,
+                        c32(colors.gutter),
+                        Stroke::NONE,
+                    ));
                 }
                 if let Some(c) = marker.get(&line) {
                     painter.circle_filled(
@@ -1530,6 +1909,20 @@ impl OpenDoc {
                         red,
                     );
                 }
+                if let Some(kind) = style.git_marks.and_then(|m| m.get(&(line + 1))) {
+                    let color = match kind {
+                        LineChange::Added => Color32::from_rgb(0x6a, 0xb0, 0x4c),
+                        LineChange::Modified => Color32::from_rgb(0x5c, 0x9c, 0xd0),
+                        LineChange::Deleted => Color32::from_rgb(0xd0, 0x5c, 0x5c),
+                    };
+                    let x = gx + gutter_w - 3.0;
+                    let ys = if *kind == LineChange::Deleted {
+                        y + row_h - 2.0..=y + row_h + 2.0
+                    } else {
+                        y..=y + row_h
+                    };
+                    painter.rect_filled(Rect::from_x_y_ranges(x..=x + 3.0, ys), 0.0, color);
+                }
                 if style.exec_line == Some(line + 1) {
                     let (cx, cy, h) = (gx + char_w * 0.9, y + row_h * 0.5, row_h * 0.3);
                     let arrow = vec![pos2(cx - h, cy - h), pos2(cx + h, cy), pos2(cx - h, cy + h)];
@@ -1542,9 +1935,13 @@ impl OpenDoc {
             }
 
             if let Some(align) = self.reveal.take() {
-                let line = self.line_of(primary.head);
-                let y = origin.y + line as f32 * row_h;
-                let ci = self.col_of(primary.head) as f32;
+                let ri = self.row_of(primary.head);
+                let y = origin.y + ri as f32 * row_h;
+                let ci = self.rows.get(ri).map_or(0, |r| {
+                    self.doc.text[r.start..primary.head.clamp(r.start, r.end)]
+                        .chars()
+                        .count()
+                }) as f32;
                 let x = text_x + ci * char_w;
                 let target = Rect::from_x_y_ranges(
                     x - gutter_w - char_w * 4.0..=x + char_w * 4.0,
@@ -1689,6 +2086,119 @@ fn map_pos(p: usize, edits: &[(Range<usize>, String)]) -> usize {
         return (r.start as isize + delta) as usize + into;
     }
     (p as isize + delta) as usize
+}
+
+/// Splits a line into wrapped segments of at most `cols` characters,
+/// breaking after a space when possible (byte ranges within `line`).
+fn wrap_segments(line: &str, cols: usize) -> Vec<Range<usize>> {
+    if cols == 0 || line.len() <= cols || line.chars().count() <= cols {
+        return std::iter::once(0..line.len()).collect();
+    }
+    let mut out = Vec::new();
+    let mut start = 0;
+    while line[start..].chars().count() > cols {
+        let limit = start + char_to_byte(&line[start..], cols);
+        let brk = line[start..limit]
+            .rfind(' ')
+            .map(|i| start + i + 1)
+            .filter(|&b| b > start + cols / 3)
+            .unwrap_or(limit);
+        out.push(start..brk);
+        start = brk;
+    }
+    out.push(start..line.len());
+    out
+}
+
+fn in_code(spans: &[HighlightSpan], i: usize) -> bool {
+    let k = spans.partition_point(|s| s.end <= i);
+    !spans.get(k).is_some_and(|s| {
+        s.start <= i && matches!(s.kind, HighlightKind::String | HighlightKind::Comment)
+    })
+}
+
+/// Foldable regions: multi-line bracket pairs and multi-line comments.
+fn compute_folds(text: &str, spans: &[HighlightSpan], lines: &[usize]) -> Vec<Fold> {
+    let line_of = |b: usize| lines.partition_point(|&s| s <= b).saturating_sub(1);
+    let mut stack = Vec::new();
+    let mut out: Vec<Fold> = Vec::new();
+    for (i, b) in text.bytes().enumerate() {
+        match b {
+            b'{' | b'[' | b'(' if in_code(spans, i) => stack.push(i),
+            b'}' | b']' | b')' if in_code(spans, i) => {
+                if let Some(o) = stack.pop() {
+                    let (lo, lc) = (line_of(o), line_of(i));
+                    if lc >= lo + 2 {
+                        out.push(Fold {
+                            anchor: o,
+                            first: lo,
+                            last: lc - 1,
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    for s in spans.iter().filter(|s| s.kind == HighlightKind::Comment) {
+        let (lo, le) = (line_of(s.start), line_of(s.end.saturating_sub(1)));
+        if le > lo {
+            out.push(Fold {
+                anchor: s.start,
+                first: lo,
+                last: le,
+            });
+        }
+    }
+    // One region per header line: the largest.
+    out.sort_by_key(|f| (f.first, std::cmp::Reverse(f.last)));
+    out.dedup_by_key(|f| f.first);
+    out
+}
+
+/// The bracket next to `pos` and its partner, skipping strings/comments.
+fn matching_bracket(text: &str, spans: &[HighlightSpan], pos: usize) -> Option<(usize, usize)> {
+    let b = text.as_bytes();
+    let candidates = [pos.checked_sub(1), Some(pos)];
+    for at in candidates.into_iter().flatten() {
+        let Some(&c) = b.get(at) else { continue };
+        let (open, close, forward) = match c {
+            b'(' => (b'(', b')', true),
+            b'[' => (b'[', b']', true),
+            b'{' => (b'{', b'}', true),
+            b')' => (b'(', b')', false),
+            b']' => (b'[', b']', false),
+            b'}' => (b'{', b'}', false),
+            _ => continue,
+        };
+        if !in_code(spans, at) {
+            continue;
+        }
+        let mut depth = 0i32;
+        let limit = 200_000;
+        if forward {
+            for (j, &x) in b.iter().enumerate().skip(at).take(limit) {
+                if (x == open || x == close) && in_code(spans, j) {
+                    depth += if x == open { 1 } else { -1 };
+                    if depth == 0 {
+                        return Some((at, j));
+                    }
+                }
+            }
+        } else {
+            for j in (at.saturating_sub(limit)..=at).rev() {
+                let x = b[j];
+                if (x == open || x == close) && in_code(spans, j) {
+                    depth += if x == close { 1 } else { -1 };
+                    if depth == 0 {
+                        return Some((j, at));
+                    }
+                }
+            }
+        }
+        return None;
+    }
+    None
 }
 
 /// Zero-width diagnostics underline the next word (or char).
@@ -1914,6 +2424,59 @@ mod tests {
         assert!(od.doc.text.starts_with("    Aone\n    B"));
         od.outdent(&set);
         assert_eq!(od.doc.text, "Aone\nB// one");
+    }
+
+    #[test]
+    fn folding_wrapping_and_rows() {
+        let mut od = doc("function f() {\n    a();\n    b();\n}\nx;");
+        od.ensure_rows();
+        assert_eq!(od.rows.len(), 5);
+        assert_eq!(od.folds.len(), 1);
+        od.toggle_fold_line(0);
+        od.ensure_rows();
+        assert_eq!(od.rows.len(), 3); // header, closing brace, x;
+        assert!(od.rows[0].folded);
+        // Moving down from the header skips the hidden lines.
+        od.sels = vec![Sel::caret(0)];
+        od.move_vertical(1, false);
+        assert_eq!(od.line_of(od.cursor_byte()), 3);
+        // A caret placed inside unfolds the region.
+        od.sels = vec![Sel::caret(17)];
+        od.ensure_rows();
+        assert_eq!(od.rows.len(), 5);
+        // Soft wrap splits long lines, preferring spaces.
+        assert_eq!(
+            wrap_segments("aaaa bbbb cccc", 6),
+            vec![0..5, 5..10, 10..14]
+        );
+        let mut od = doc("aaaa bbbb cccc\nz");
+        od.wrap_cols = 6;
+        od.ensure_rows();
+        assert_eq!(od.rows.len(), 4);
+        od.sels = vec![Sel::caret(1)];
+        od.move_vertical(1, false);
+        assert_eq!(od.cursor_byte(), 6);
+    }
+
+    #[test]
+    fn move_lines_and_brackets() {
+        let mut od = doc("a\nb\nc");
+        od.sels = vec![Sel::caret(2)];
+        od.move_lines(-1);
+        assert_eq!(od.doc.text, "b\na\nc");
+        assert_eq!(od.cursor_byte(), 0);
+        od.move_lines(1);
+        od.move_lines(1);
+        assert_eq!(od.doc.text, "a\nc\nb");
+        assert_eq!(od.cursor_byte(), 4);
+        let t = "f(a, \")\", [1]);";
+        let spans = [HighlightSpan {
+            start: 5,
+            end: 8,
+            kind: HighlightKind::String,
+        }];
+        assert_eq!(matching_bracket(t, &spans, 1), Some((1, 13)));
+        assert_eq!(matching_bracket(t, &spans, 13), Some((10, 12)));
     }
 
     #[test]

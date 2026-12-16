@@ -44,7 +44,6 @@ pub struct EditorSettings {
     pub insert_spaces: bool,
     pub line_numbers: bool,
     pub highlight_current_line: bool,
-    /// Not yet supported by the editor widget (kept for compatibility).
     pub word_wrap: bool,
     pub auto_close_brackets: bool,
     pub trim_trailing_whitespace_on_save: bool,
