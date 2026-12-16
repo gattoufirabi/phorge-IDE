@@ -14,7 +14,9 @@ Every part of the interface is configurable: themes, layout, fonts, behaviour an
 | Templates | Blade (`.blade.php`), Twig and HTML highlighting: tags, attributes, directives, expressions, comments |
 | Code intelligence | Completion (auto on `->`, `::`, `$`, `\` or Ctrl+Space), go to definition (F12 / Ctrl+Click), go to implementation (Ctrl+Alt+B), parameter hints (on `(` and `,`, Ctrl+Shift+Space), inlay hints, quick documentation (Ctrl+Q), live diagnostics, all through any PHP language server (Intelephense, Phpactor…) |
 | Static analysis | PHPStan or Psalm (detected in `vendor/bin`) on save or on demand (Ctrl+Alt+Shift+A); findings appear inline and in Problems |
-| Laravel & Symfony | Ctrl+Click on strings opens views, Twig templates, config keys, translations, `.env` entries and controller actions. Framework panel (Alt+6): routes (click to open the controller) and `artisan` / `bin/console` commands |
+| Frameworks | Laravel and Symfony: Ctrl+Click on strings opens views, Twig templates, config keys, translations, `.env` entries, route names and controller actions. Framework panel (Alt+6): routes, Eloquent models with relations, Symfony services, and `artisan` / `bin/console` commands. WordPress: every hook's registrations and call sites, Ctrl+Click a hook to list its usages |
+| Database | Database panel (Alt+3): schema browser, SQL console with history, results grid, CSV copy. SQLite, MySQL/MariaDB and PostgreSQL through PHP's PDO; the project's `.env` connection is picked up automatically. Ctrl+Enter runs the statement at the caret in `.sql` files |
+| Interpreters | Run PHP, tests, Composer, console commands, lint and analysis locally, in Docker Compose / Docker, or over SSH, with paths mapped both ways (PHP > Check Interpreter) |
 | Offline analysis | Live syntax errors and a structure outline (namespaces, classes, interfaces, traits, enums, methods, properties, constants) with no server needed |
 | Find & replace | In-file find bar (Ctrl+F) and replace (Ctrl+H) with case, whole-word and regex options, `$1` capture groups, live match highlighting, "n of N", F3/Shift+F3. Project-wide replace from the Find panel, with a confirmation step |
 | LSP actions | Quick fixes and code actions (Alt+Enter), reformat file (Ctrl+Alt+L, optional format on save), go to symbol in project (Ctrl+T or `#` in the palette, with an offline tree-sitter index as fallback) |
@@ -24,11 +26,12 @@ Every part of the interface is configurable: themes, layout, fonts, behaviour an
 | Project | `.gitignore`-aware project tree, hidden folders (`vendor`, `node_modules`, …), find in files with regex, case and whole-word options (runs in the background) |
 | PHP | Run the current file (Ctrl+Shift+F10) with streamed output, `php -l` lint on save with inline errors |
 | Debugger | Built-in Xdebug client (DBGp, no adapter needed): breakpoints (gutter click, Ctrl+F8) with conditions (Ctrl+Shift+F8), Debug File (Shift+F9), resume F9, step over F8, into F7, out Shift+F8, call stack, variables loaded on demand, watches and evaluate expression. Path mappings for Docker and remote servers; also accepts web requests while listening |
-| Tests | PHPUnit and Pest (Alt+8): run all, current file, test at cursor (Ctrl+Alt+T), rerun failed; results tree with jump to the failing line |
+| Tests | PHPUnit and Pest (Alt+8): run all, current file, test at cursor (Ctrl+Alt+T), rerun failed; results tree with jump to the failing line. Line coverage (Xdebug or PCOV) in the gutter and per file |
+| Run configurations | Named scripts, test runs and commands with arguments, environment, interpreter and working directory; Run menu, palette, Shift+F10 reruns the last |
 | Composer | `composer.json` scripts, install / update / dump-autoload, output streamed to the Run panel |
-| Git | Change markers in the gutter, status, per-file diff, stage/unstage, commit (Alt+9, Ctrl+K), branches (switch / create), pull, push (Ctrl+Shift+K), fetch, log with commit details, blame annotations (Alt+Shift+B), via the `git` CLI |
+| Git | Change markers in the gutter, status, unified or side-by-side diff, stage / unstage / revert individual hunks, commit (Alt+9, Ctrl+K), branches (switch / create), pull, push (Ctrl+Shift+K), fetch, log with commit details, blame annotations (Alt+Shift+B). Merge conflicts: tinted in the editor with accept ours / theirs / both. Via the `git` CLI |
 | Terminal | Real pseudo-terminal (ConPTY on Windows) with a VT100 emulator, colours and scrollback (Alt+F12) |
-| Plugins | TOML plugins that wrap external tools: commands with placeholders, stdin, five output modes, key bindings and on-save hooks |
+| Plugins | TOML plugins that wrap external tools (placeholders, stdin, five output modes, key bindings, on-save hooks), and sandboxed WebAssembly plugins that run inside the IDE with their own panels |
 | Workflow | Problems panel, session restore, atomic saves (CRLF preserved), trim whitespace / final newline on save, unsaved-changes guard |
 | Customization | Live settings window, `settings.toml` hot reload (edit it inside Phorge), TOML theme files, fully rebindable keymap, movable and toggleable panels, interface zoom, fonts, corner radius |
 
@@ -91,6 +94,25 @@ port = 9003
 remote = "/var/www/html"
 local = "."
 
+# Run PHP in a container (or kind = "docker" + container, "ssh" + host)
+[interpreter]
+kind = "docker-compose"
+service = "app"
+remote_root = "/var/www/html"
+
+[[database.connections]]
+name = "local MySQL"
+driver = "mysql"          # mysql, pgsql or sqlite
+database = "shop"
+user = "root"
+password_env = "SHOP_DB_PASSWORD"
+
+[[run.configurations]]
+name = "Unit tests"
+kind = "tests"            # script, tests or command
+args = "--testsuite unit"
+env = ["APP_ENV=testing"]
+
 # Rebind any command (ids are listed in the command palette source,
 # crates/phorge-app/src/commands.rs). An empty string unbinds.
 [keymap]
@@ -151,6 +173,13 @@ command = "fix"
 The command line runs in the platform shell from the project root. Placeholders: `{file}` `{dir}` `{project}` `{plugin}` `{line}` `{column}` `{selection}` `{word}` (paths and text are quoted for you).
 Plugin commands appear in the palette and the Plugins menu. Their key bindings can be overridden in `[keymap]` like any other command.
 
+**WebAssembly plugins** run inside Phorge (the wasmi interpreter, sandboxed: no file, network or clock access, and an
+instruction budget per call). Add `wasm = "plugin.wasm"` (or a `.wat` text file) to `plugin.toml`; commands without
+`run` and `[[panels]]` are handled by the module, which exchanges small JSON messages with Phorge: it answers commands
+with text to insert or replace, a notification or output, and draws panels from headings, text, buttons and links.
+The ABI is documented in `crates/phorge-app/src/wasm.rs`; `examples/plugins/wasm-counter` is a complete example.
+Copy an example folder into your plugins folder to try it.
+
 ## Architecture
 
 A Cargo workspace of small crates with one-way dependencies. Only the app crate knows about the UI:
@@ -180,21 +209,28 @@ To check the LSP client against a real server:
 cargo run -p phorge-lsp --example smoke -- intelephense examples/demo-project examples/demo-project/index.php 11 18
 ```
 
-## Laravel and Symfony
+## Frameworks
 
-Phorge recognises a Laravel project (an `artisan` file) or a Symfony one (`bin/console`). Ctrl+Click or F12 on a string
-then follows it: `view('users.index')` and `@include` to the Blade file, `'base.html.twig'` to the template,
-`config('app.name')`, `__('messages.welcome')`, `env('APP_KEY')`, and `'App\Http\Controllers\UserController@index'`.
-The framework panel (Alt+6) lists routes (`route:list` / `debug:router`; without `vendor/`, Laravel routes are read from
-`routes/*.php`) and console commands, which run in the Run panel. Try it with `examples/laravel-demo`.
+Phorge recognises Laravel (`artisan`), Symfony (`bin/console`) and WordPress (a site, plugin or theme). Ctrl+Click or F12
+on a string then follows it: `view('users.index')` and `@include` to the Blade file, `'base.html.twig'` to the template,
+`route('users.index')` to the controller, `config('app.name')`, `__('messages.welcome')`, `env('APP_KEY')`, and
+`'App\Http\Controllers\UserController@index'`. The framework panel (Alt+6) lists routes (`route:list` /
+`debug:router`; without `vendor/`, Laravel routes are read from `routes/*.php`), Eloquent models with their tables and
+relations, Symfony services and console commands. For WordPress it lists every hook with where it is registered and
+fired. Try `examples/laravel-demo` (with a SQLite database for the Database panel) and `examples/wordpress-plugin`.
+
+## Database
+
+The Database panel (Alt+3) runs SQL through PHP's PDO, so it supports whatever drivers your PHP has (`php -m`: `pdo_sqlite`,
+`pdo_mysql`, `pdo_pgsql`). Add connections in Settings > Database; a Laravel `DB_*` or Symfony `DATABASE_URL` in the
+project's `.env` is added automatically. Prefer `password_env` over storing a password in `settings.toml`.
 
 ## Roadmap
 
 Natural next steps:
 
-1. Side-by-side diff with merge-conflict resolution; partial (hunk) staging
-2. Test coverage in the gutter; run configurations (env, arguments, interpreters)
-3. Database tools (connections, query console, schema browser)
-4. Remote interpreters and Docker (run, tests and Composer in a container)
-5. WASM plugins for in-process extensions (UI contributions, custom panels)
-6. More frameworks: Laravel route names / Eloquent models, Symfony services, WordPress hooks
+1. SQL highlighting and completion of table / column names
+2. HTTP client (`.http` files) for trying routes
+3. Profiler (Xdebug snapshots) and a flame graph
+4. Remote development: edit files on the server, not just run there
+5. Plugin API: editor decorations and completion providers for WebAssembly plugins
