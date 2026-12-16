@@ -147,6 +147,7 @@ pub fn default_keymap() -> &'static [(&'static str, &'static str)] {
         ("debug.edit_breakpoint", "Ctrl+Shift+F8"),
         ("view.terminal", "Alt+F12"),
         ("view.git", "Alt+9"),
+        ("view.framework", "Alt+6"),
         ("view.tests", "Alt+8"),
         ("test.run_at_cursor", "Ctrl+Alt+T"),
         ("test.run_file", "Ctrl+Alt+Shift+T"),

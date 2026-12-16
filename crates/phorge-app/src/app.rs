@@ -13,6 +13,7 @@ use phorge_lsp::lsp_types::{CompletionItem, CompletionTextEdit, Diagnostic, Diag
 use phorge_lsp::{LspClient, LspEvent, uri};
 
 mod debug;
+mod framework_ui;
 mod intel;
 mod lsp_actions;
 mod plugins;
@@ -120,6 +121,7 @@ pub struct PhorgeApp {
     /// Recently active files, most recent first.
     recent: Vec<PathBuf>,
     intel: intel::IntelState,
+    framework: framework_ui::FrameworkState,
     analysis_running: bool,
     /// Gutter change marks of the active document: (doc, version, base length, marks).
     git_marks: Option<(
@@ -203,6 +205,7 @@ impl PhorgeApp {
             nav_pos: 0,
             recent: Vec::new(),
             intel: intel::IntelState::default(),
+            framework: framework_ui::FrameworkState::default(),
             analysis_running: false,
             git_marks: None,
             composer_scripts: None,
@@ -320,6 +323,7 @@ impl PhorgeApp {
         self.start_lsp();
         self.git = GitState::default();
         self.git_action(GitAction::Refresh);
+        self.detect_framework();
     }
 
     fn refresh_project(&mut self) {
@@ -1323,7 +1327,7 @@ impl PhorgeApp {
             "navigate.file" => self.palette.open(""),
             "navigate.symbol" => self.palette.open("@"),
             "navigate.line" => self.palette.open(":"),
-            "navigate.definition" => self.request_definition(),
+            "navigate.definition" => self.goto_declaration(),
             "search.in_files" => {
                 self.settings.ui.show_bottom_panel = true;
                 self.bottom_tab = BottomTab::Find;
@@ -1406,6 +1410,7 @@ impl PhorgeApp {
             "view.git" => self.show_tab(BottomTab::Git),
             "view.tests" => self.show_tab(BottomTab::Tests),
             "view.composer" => self.show_tab(BottomTab::Composer),
+            "view.framework" => self.show_tab(BottomTab::Framework),
             "test.run_all" => self.run_tests(ctx, TestScope::All),
             "test.run_file" => {
                 if let Some(p) = self.docs.get(self.active).and_then(|d| d.doc.path.clone()) {
@@ -1548,6 +1553,7 @@ impl PhorgeApp {
                 }
                 TaskEvent::RunOutput(l) => self.run_output.push(l),
                 TaskEvent::Analysis { tool, path, result } => self.on_analysis(tool, path, result),
+                TaskEvent::Framework(r) => self.on_framework(r),
                 TaskEvent::Plugin(done) => self.on_plugin_done(*done),
                 TaskEvent::TestsStarted(runner) => {
                     self.tests.running = true;
@@ -1726,6 +1732,7 @@ impl PhorgeApp {
                         "view.word_wrap",
                         "view.terminal",
                         "view.git",
+                        "view.framework",
                         "view.tests",
                         "view.composer",
                         "view.debug",
@@ -1995,6 +2002,9 @@ impl PhorgeApp {
                     ui.selectable_value(&mut self.bottom_tab, BottomTab::Terminal, "Terminal");
                     ui.selectable_value(&mut self.bottom_tab, BottomTab::Tests, "Tests");
                     ui.selectable_value(&mut self.bottom_tab, BottomTab::Composer, "Composer");
+                    if let Some(fw) = self.framework.kind {
+                        ui.selectable_value(&mut self.bottom_tab, BottomTab::Framework, fw.name());
+                    }
                     ui.selectable_value(&mut self.bottom_tab, BottomTab::Git, "Git");
                     let dbg = if self.debug.paused_label() {
                         "Debug ⏸"
@@ -2014,6 +2024,7 @@ impl PhorgeApp {
                     BottomTab::Run => panels::lines(ui, &self.run_output, "run"),
                     BottomTab::Terminal => self.terminal_tab(ui),
                     BottomTab::Composer => self.composer_tab(ui),
+                    BottomTab::Framework => self.framework_tab(ui),
                     BottomTab::Tests => {
                         let file = self.docs.get(self.active).and_then(|d| d.doc.path.clone());
                         let at = self.test_scope_at_cursor().and_then(|s| match s {
@@ -2178,7 +2189,7 @@ impl PhorgeApp {
             self.request_completion();
         }
         if ctrl_click {
-            self.request_definition();
+            self.goto_declaration();
         }
         if signature {
             self.request_signature();

@@ -69,6 +69,7 @@ commands! {
     "view.tests" => "View: Tests",
     "plugins.open_folder" => "Plugins: Open Plugins Folder",
     "plugins.reload" => "Plugins: Reload",
+    "view.framework" => "View: Framework (Routes, Console)",
     "view.composer" => "View: Composer",
     "test.run_all" => "Tests: Run All",
     "test.run_file" => "Tests: Run Current File",

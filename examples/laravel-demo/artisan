@@ -1,0 +1,5 @@
+<?php
+// Stand-in for Laravel's artisan: this demo has no vendor/ folder.
+// Phorge then reads routes/*.php directly.
+fwrite(STDERR, "artisan stub: run `composer create-project laravel/laravel` for a real app\n");
+exit(1);

@@ -8,6 +8,7 @@ mod app;
 mod commands;
 mod editor;
 mod find_bar;
+mod framework;
 mod git;
 mod palette;
 mod panels;
