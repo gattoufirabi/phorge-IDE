@@ -3,6 +3,7 @@
 //!
 //! Usage: `phorge [PROJECT_DIR | FILE]`
 
+mod analysis;
 mod app;
 mod commands;
 mod editor;

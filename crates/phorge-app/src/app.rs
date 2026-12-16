@@ -13,6 +13,7 @@ use phorge_lsp::lsp_types::{CompletionItem, CompletionTextEdit, Diagnostic, Diag
 use phorge_lsp::{LspClient, LspEvent, uri};
 
 mod debug;
+mod intel;
 mod lsp_actions;
 mod plugins;
 pub use plugins::PluginDone;
@@ -118,6 +119,8 @@ pub struct PhorgeApp {
     nav_pos: usize,
     /// Recently active files, most recent first.
     recent: Vec<PathBuf>,
+    intel: intel::IntelState,
+    analysis_running: bool,
     /// Gutter change marks of the active document: (doc, version, base length, marks).
     git_marks: Option<(
         DocumentId,
@@ -199,6 +202,8 @@ impl PhorgeApp {
             nav: Vec::new(),
             nav_pos: 0,
             recent: Vec::new(),
+            intel: intel::IntelState::default(),
+            analysis_running: false,
             git_marks: None,
             composer_scripts: None,
         };
@@ -405,6 +410,9 @@ impl PhorgeApp {
         if self.git.loaded {
             self.git_action(GitAction::Refresh);
         }
+        if is_php && self.settings.php.analyze_on_save {
+            self.run_analysis(path.clone(), false);
+        }
         if is_php && self.project.is_some() {
             tasks::index_symbols(self.tasks_tx.clone(), vec![path.clone()]);
         }
@@ -608,8 +616,19 @@ impl PhorgeApp {
                         }
                     }
                 }
+                LspEvent::SignatureHelp { request, help } => self.on_signature(request, help),
+                LspEvent::InlayHints { request, hints } => self.on_inlay_hints(request, hints),
                 LspEvent::Definition { request, locations } => {
-                    if self.pending_definition == Some(request) {
+                    let implementation = self.intel.implementation.take();
+                    if self.pending_definition == Some(request) && locations.len() > 1 {
+                        self.pending_definition = None;
+                        let what = implementation.unwrap_or_default();
+                        self.show_locations(
+                            format!("implementations of {what}"),
+                            "language server",
+                            &locations,
+                        );
+                    } else if self.pending_definition == Some(request) {
                         self.pending_definition = None;
                         match locations.first() {
                             Some(loc) => {
@@ -1340,6 +1359,13 @@ impl PhorgeApp {
             "editor.unfold_all" => self.active_doc().into_iter().for_each(OpenDoc::unfold_all),
             "view.word_wrap" => self.settings.editor.word_wrap = !self.settings.editor.word_wrap,
             "navigate.back" => self.nav_back(),
+            "navigate.implementation" => self.request_implementation(),
+            "editor.parameter_info" => self.request_signature(),
+            "php.analyse" => {
+                if let Some(p) = self.docs.get(self.active).and_then(|d| d.doc.path.clone()) {
+                    self.run_analysis(p, true);
+                }
+            }
             "navigate.forward" => self.nav_forward(),
             "navigate.recent" => self.palette.open(""),
             "editor.redo" => self.active_doc().into_iter().for_each(OpenDoc::redo),
@@ -1521,6 +1547,7 @@ impl PhorgeApp {
                     }
                 }
                 TaskEvent::RunOutput(l) => self.run_output.push(l),
+                TaskEvent::Analysis { tool, path, result } => self.on_analysis(tool, path, result),
                 TaskEvent::Plugin(done) => self.on_plugin_done(*done),
                 TaskEvent::TestsStarted(runner) => {
                     self.tests.running = true;
@@ -1653,6 +1680,7 @@ impl PhorgeApp {
                         "editor.code_actions",
                         "editor.format",
                         "editor.complete",
+                        "editor.parameter_info",
                         "editor.undo",
                         "editor.redo",
                         "editor.duplicate_line",
@@ -1683,6 +1711,7 @@ impl PhorgeApp {
                         "navigate.back",
                         "navigate.forward",
                         "navigate.definition",
+                        "navigate.implementation",
                         "editor.hover",
                     ] {
                         item(ui, id);
@@ -1735,6 +1764,7 @@ impl PhorgeApp {
                         "debug.step_out",
                         "debug.stop",
                         "php.lint",
+                        "php.analyse",
                         "lsp.restart",
                     ] {
                         item(ui, id);
@@ -2059,6 +2089,7 @@ impl PhorgeApp {
         let mut close: Option<usize> = None;
         let mut trigger = false;
         let mut ctrl_click = false;
+        let mut signature = false;
         let mut gutter_click: Option<(usize, PathBuf)> = None;
         let popup_open = self.completion.is_some();
         let frame = egui::Frame::central_panel(&ctx.style())
@@ -2116,6 +2147,10 @@ impl PhorgeApp {
                 .as_ref()
                 .filter(|(p, _)| Some(p) == path.as_ref())
                 .map(|(_, l)| *l);
+            let inlay_key = self
+                .docs
+                .get(self.active)
+                .map(|d| (d.doc.id, d.doc.version));
             let style = EditorStyle {
                 theme: &self.theme,
                 settings: &self.settings.editor,
@@ -2123,11 +2158,16 @@ impl PhorgeApp {
                 exec_line,
                 git_marks: self.git_marks.as_ref().map(|m| &m.3),
                 blame,
+                inlay_hints: inlay_key
+                    .and_then(|(id, v)| self.intel.inlay.get(&id).filter(|(hv, _)| *hv == v))
+                    .filter(|_| self.settings.editor.inlay_hints)
+                    .map(|(_, h)| h.as_slice()),
             };
             if let Some(od) = self.docs.get_mut(self.active) {
                 let out = od.show(ui, &style, popup_open);
                 gutter_click = out.gutter_click.zip(path.clone());
                 trigger = out.completion_trigger;
+                signature = out.signature_trigger;
                 ctrl_click = out.ctrl_clicked;
             }
         });
@@ -2139,6 +2179,9 @@ impl PhorgeApp {
         }
         if ctrl_click {
             self.request_definition();
+        }
+        if signature {
+            self.request_signature();
         }
         if let Some((line, path)) = gutter_click {
             self.toggle_breakpoint(&path, line);
@@ -2263,6 +2306,7 @@ impl eframe::App for PhorgeApp {
         self.poll_config(ctx);
         self.poll_lsp(ctx);
         self.track_recent();
+        self.update_inlay_hints(ctx.input(|i| i.time));
         self.poll_debug(ctx);
         self.poll_tasks();
 
@@ -2277,6 +2321,7 @@ impl eframe::App for PhorgeApp {
         self.handle_shortcuts(ctx);
         if !self.palette.is_open() {
             self.handle_code_action_keys(ctx);
+            self.update_signature(ctx);
             self.handle_completion_keys(ctx);
         }
 
@@ -2291,6 +2336,7 @@ impl eframe::App for PhorgeApp {
         self.central(ctx);
 
         self.show_completion_popup(ctx);
+        self.show_signature(ctx);
         self.show_code_action_menu(ctx);
         self.update_workspace_symbol_query();
         self.show_hover(ctx);
@@ -2359,7 +2405,8 @@ impl eframe::App for PhorgeApp {
             || self.pending_format.is_some()
             || self.pending_code_actions.is_some()
             || self.pending_ws.is_some()
-            || self.debug.busy();
+            || self.debug.busy()
+            || self.analysis_running;
         if busy || self.status.is_some() {
             ctx.request_repaint_after(Duration::from_millis(150));
         }

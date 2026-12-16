@@ -62,6 +62,16 @@ impl PhorgeApp {
         if locations.is_empty() {
             return self.references_fallback(p.doc, p.byte, p.symbol);
         }
+        self.show_locations(p.symbol, "language server", &locations);
+    }
+
+    /// Lists LSP locations in the References panel.
+    pub(super) fn show_locations(
+        &mut self,
+        symbol: String,
+        source: &'static str,
+        locations: &[Location],
+    ) {
         let mut sources = Sources::default();
         let mut items: Vec<RefItem> = locations
             .iter()
@@ -79,8 +89,8 @@ impl PhorgeApp {
             .collect();
         sort_dedup(&mut items);
         self.show_references(References {
-            symbol: p.symbol,
-            source: "language server",
+            symbol,
+            source,
             items,
             running: false,
         });

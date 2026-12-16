@@ -48,6 +48,7 @@ pub fn show(
                     ui.checkbox(&mut s.editor.trim_trailing_whitespace_on_save, "Trim trailing whitespace on save");
                     ui.checkbox(&mut s.editor.ensure_final_newline_on_save, "Ensure final newline on save");
                     ui.checkbox(&mut s.editor.word_wrap, "Soft wrap");
+                    ui.checkbox(&mut s.editor.inlay_hints, "Inlay hints (language server)");
                     ui.checkbox(&mut s.editor.format_on_save, "Reformat PHP on save (language server)");
                     ui.horizontal(|ui| {
                         ui.label("Right margin guide (0 = off)");
@@ -68,6 +69,13 @@ pub fn show(
                         ui.text_edit_singleline(&mut s.php.executable);
                     });
                     ui.checkbox(&mut s.php.lint_on_save, "Lint with php -l on save");
+                    ui.checkbox(&mut s.php.analyze_on_save, "Run PHPStan / Psalm on save");
+                    ui.horizontal(|ui| {
+                        ui.label("Analyser");
+                        for v in ["auto", "phpstan", "psalm", "none"] {
+                            ui.selectable_value(&mut s.php.analyzer, v.to_owned(), v);
+                        }
+                    });
                     ui.horizontal(|ui| {
                         ui.label("Composer");
                         ui.text_edit_singleline(&mut s.php.composer);

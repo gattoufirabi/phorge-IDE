@@ -50,6 +50,8 @@ pub struct EditorSettings {
     pub ensure_final_newline_on_save: bool,
     /// Reformat PHP files through the language server before saving.
     pub format_on_save: bool,
+    /// Parameter names / types from the language server, shown inline.
+    pub inlay_hints: bool,
     /// Column at which to draw a vertical guide (0 = off). PSR-12 suggests 120.
     pub ruler_column: usize,
 }
@@ -67,6 +69,7 @@ impl Default for EditorSettings {
             trim_trailing_whitespace_on_save: true,
             ensure_final_newline_on_save: true,
             format_on_save: false,
+            inlay_hints: true,
             ruler_column: 120,
         }
     }
@@ -163,6 +166,10 @@ pub struct PhpSettings {
     pub lint_on_save: bool,
     /// Composer command (a `composer.phar` in the project is used otherwise).
     pub composer: String,
+    /// Static analyser: "auto" (vendor/bin/phpstan or psalm), "phpstan",
+    /// "psalm" or "none".
+    pub analyzer: String,
+    pub analyze_on_save: bool,
 }
 
 impl Default for PhpSettings {
@@ -171,6 +178,8 @@ impl Default for PhpSettings {
             executable: "php".into(),
             lint_on_save: true,
             composer: "composer".into(),
+            analyzer: "auto".into(),
+            analyze_on_save: true,
         }
     }
 }

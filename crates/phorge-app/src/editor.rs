@@ -51,6 +51,8 @@ pub struct EditorOutput {
     pub ctrl_clicked: bool,
     /// A click in the gutter on this 1-based line (toggles a breakpoint).
     pub gutter_click: Option<usize>,
+    /// The user typed `(` or `,`: show parameter hints.
+    pub signature_trigger: bool,
 }
 
 pub struct EditorStyle<'a> {
@@ -65,6 +67,8 @@ pub struct EditorStyle<'a> {
     pub git_marks: Option<&'a std::collections::HashMap<usize, LineChange>>,
     /// Git blame label per line (0-based), shown in the gutter.
     pub blame: Option<&'a [String]>,
+    /// Inlay hints for the current text: (byte, label), sorted.
+    pub inlay_hints: Option<&'a [(usize, String)]>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,6 +113,8 @@ pub struct OpenDoc {
     pub syntax_errors: Vec<Diag>,
     pub lsp_diags: Vec<Diag>,
     pub lint_diags: Vec<Diag>,
+    /// PHPStan / Psalm findings.
+    pub analysis_diags: Vec<Diag>,
     /// Last version sent to the language server.
     pub lsp_version: Option<i32>,
     /// Selections in byte offsets, sorted; the primary one is last.
@@ -154,6 +160,7 @@ impl OpenDoc {
             syntax_errors: Vec::new(),
             lsp_diags: Vec::new(),
             lint_diags: Vec::new(),
+            analysis_diags: Vec::new(),
             lsp_version: None,
             sels: vec![Sel::caret(0)],
             goal_cols: None,
@@ -189,6 +196,7 @@ impl OpenDoc {
             .iter()
             .chain(&self.lsp_diags)
             .chain(&self.lint_diags)
+            .chain(&self.analysis_diags)
     }
 
     /// Kept for callers that replace diagnostics; painting reads them live.
@@ -1035,6 +1043,9 @@ impl OpenDoc {
         if single == Some('$') || self.typed_trigger() {
             out.completion_trigger = true;
         }
+        if matches!(single, Some('(' | ',')) {
+            out.signature_trigger = true;
+        }
     }
 
     fn typed_trigger(&self) -> bool {
@@ -1577,6 +1588,7 @@ impl OpenDoc {
             current_bg: accent.gamma_multiply(0.65),
             font: font.clone(),
             theme: style.theme,
+            hints: style.inlay_hints.unwrap_or(&[]),
         };
 
         let mut ctrl_click = false;
@@ -1623,9 +1635,10 @@ impl OpenDoc {
                 };
                 let galley =
                     ui.fonts(|f| f.layout_job(paint.job(&me.doc.text, row.start..row.end)));
-                let ci = galley
+                let d = galley
                     .cursor_from_pos(vec2(p.x - text_x, row_h * 0.5))
                     .index;
+                let ci = paint.text_col(&me.doc.text, &(row.start..row.end), d);
                 me.byte_in_row(row, ci)
             };
             let col_at = |p: Pos2| ((p.x - text_x) / char_w).round().max(0.0) as usize;
@@ -1756,9 +1769,7 @@ impl OpenDoc {
                 let last_segment = row.end == line_end;
                 let galley = ui.fonts(|f| f.layout_job(paint.job(&self.doc.text, r.clone())));
                 let x_of = |byte: usize| -> f32 {
-                    let ci = self.doc.text[r.start..byte.clamp(r.start, r.end)]
-                        .chars()
-                        .count();
+                    let ci = paint.display_index(&self.doc.text, &r, byte);
                     text_x + galley.pos_from_cursor(CCursor::new(ci)).min.x
                 };
                 if style.exec_line == Some(line + 1) {
@@ -2006,9 +2017,53 @@ struct LinePaint<'a> {
     current_bg: Color32,
     font: FontId,
     theme: &'a Theme,
+    /// Inlay hints (byte, label), sorted by byte.
+    hints: &'a [(usize, String)],
 }
 
 impl LinePaint<'_> {
+    /// Hints shown in `line`: those inside it, plus those at its end when
+    /// it ends a text line (so wrapped rows do not show them twice).
+    fn hints_in(&self, text: &str, line: &Range<usize>) -> &[(usize, String)] {
+        let at_eol = text.as_bytes().get(line.end).is_none_or(|b| *b == b'\n');
+        let a = self.hints.partition_point(|(p, _)| *p < line.start);
+        let b = self
+            .hints
+            .partition_point(|(p, _)| *p < line.end || (at_eol && *p == line.end));
+        &self.hints[a..b.max(a)]
+    }
+
+    /// Display (galley) char index of the caret position `byte` in `line`:
+    /// text chars plus the hints shown before it.
+    fn display_index(&self, text: &str, line: &Range<usize>, byte: usize) -> usize {
+        let byte = byte.clamp(line.start, line.end);
+        let shift: usize = self
+            .hints_in(text, line)
+            .iter()
+            .filter(|(p, _)| *p <= byte)
+            .map(|(_, l)| l.chars().count())
+            .sum();
+        text[line.start..byte].chars().count() + shift
+    }
+
+    /// Text char column (within `line`) of a display index.
+    fn text_col(&self, text: &str, line: &Range<usize>, display: usize) -> usize {
+        if self.hints_in(text, line).is_empty() {
+            return display;
+        }
+        let mut col = 0;
+        for (i, _) in text[line.clone()]
+            .char_indices()
+            .chain(std::iter::once((line.len(), ' ')))
+        {
+            if self.display_index(text, line, line.start + i) >= display {
+                return col;
+            }
+            col += 1;
+        }
+        col.saturating_sub(1)
+    }
+
     /// One layout section per run of identical styling within `line`.
     fn job(&self, text: &str, line: Range<usize>) -> LayoutJob {
         let mut job = LayoutJob::default();
@@ -2032,12 +2087,31 @@ impl LinePaint<'_> {
         for (r, _) in diags {
             cuts.extend([r.start, r.end]);
         }
+        let hints = self.hints_in(text, &line);
+        cuts.extend(hints.iter().map(|(p, _)| *p));
         cuts.retain(|&c| (ls..=le).contains(&c) && text.is_char_boundary(c));
         cuts.sort_unstable();
         cuts.dedup();
+        let hint_format = TextFormat {
+            font_id: FontId::monospace(self.font.size * 0.85),
+            color: c32(self.theme.ui.text_muted),
+            background: c32(self.theme.ui.text_muted).gamma_multiply(0.15),
+            valign: egui::Align::Center,
+            ..Default::default()
+        };
+        let mut next_hint = 0;
+        let mut emit_hints = |job: &mut LayoutJob, at: usize| {
+            while next_hint < hints.len() && hints[next_hint].0 <= at {
+                if hints[next_hint].0 == at {
+                    job.append(&hints[next_hint].1, 0.0, hint_format.clone());
+                }
+                next_hint += 1;
+            }
+        };
         let mut span_i = first_span;
         for w in cuts.windows(2) {
             let (a, b) = (w[0], w[1]);
+            emit_hints(&mut job, a);
             while span_i < self.spans.len() && self.spans[span_i].end <= a {
                 span_i += 1;
             }
@@ -2076,6 +2150,7 @@ impl LinePaint<'_> {
                 },
             );
         }
+        emit_hints(&mut job, le);
         if job.sections.is_empty() {
             job.append(
                 "",
@@ -2500,6 +2575,39 @@ mod tests {
         }];
         assert_eq!(matching_bracket(t, &spans, 1), Some((1, 13)));
         assert_eq!(matching_bracket(t, &spans, 13), Some((10, 12)));
+    }
+
+    #[test]
+    fn inlay_hints_shift_display_columns() {
+        let theme = phorge_config::builtin_themes().remove(0);
+        let hints = vec![(4, "name: ".to_owned()), (11, "email: ".to_owned())];
+        let paint = LinePaint {
+            spans: &[],
+            diags: &[],
+            hits: &[],
+            current: None,
+            hit_bg: Color32::TRANSPARENT,
+            current_bg: Color32::TRANSPARENT,
+            font: FontId::monospace(12.0),
+            theme: &theme,
+            hints: &hints,
+        };
+        let text = "new(\"Ada\", \"a@b\")";
+        let line = 0..text.len();
+        // A caret at a hint's position is drawn after the hint.
+        assert_eq!(paint.display_index(text, &line, 4), 4 + 6);
+        assert_eq!(paint.display_index(text, &line, 3), 3);
+        assert_eq!(paint.display_index(text, &line, 12), 12 + 6 + 7);
+        // Clicking inside a hint lands at its position.
+        assert_eq!(paint.text_col(text, &line, 6), 4);
+        assert_eq!(paint.text_col(text, &line, 11), 5);
+        let job = paint.job(text, line);
+        let shown: String = job
+            .sections
+            .iter()
+            .map(|s| &job.text[s.byte_range.clone()])
+            .collect();
+        assert_eq!(shown, "new(name: \"Ada\", email: \"a@b\")");
     }
 
     #[test]

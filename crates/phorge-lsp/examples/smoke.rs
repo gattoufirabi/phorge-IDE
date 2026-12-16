@@ -34,6 +34,9 @@ fn main() -> anyhow::Result<()> {
                 client.references(&u, line, col.saturating_sub(1))?;
                 client.formatting(&u, 4, true)?;
                 client.workspace_symbols("User")?;
+                // Inside `new User('Ada', |...)` on line 11.
+                client.signature_help(&u, 10, 29)?;
+                client.inlay_hints(&u, 0, 20)?;
             }
             LspEvent::Completion { items, .. } => {
                 println!(
@@ -92,10 +95,23 @@ fn main() -> anyhow::Result<()> {
                 );
                 stage += 1;
             }
+            LspEvent::SignatureHelp { help, .. } => {
+                let h = help.as_ref();
+                println!(
+                    "signature: {:?} active param {:?}",
+                    h.and_then(|h| h.signatures.first()).map(|s| &s.label),
+                    h.and_then(|h| h.active_parameter)
+                );
+                stage += 1;
+            }
+            LspEvent::InlayHints { hints, .. } => {
+                println!("inlay hints: {}", hints.len());
+                stage += 1;
+            }
             LspEvent::Log(_) => {}
             _ => {}
         }
-        if stage == 7 {
+        if stage == 9 {
             return Ok(());
         }
     }

@@ -37,6 +37,14 @@ use serde_json::{Value, json};
 /// Events delivered to the UI thread.
 #[derive(Debug, Clone)]
 pub enum LspEvent {
+    SignatureHelp {
+        request: i64,
+        help: Option<lsp_types::SignatureHelp>,
+    },
+    InlayHints {
+        request: i64,
+        hints: Vec<lsp_types::InlayHint>,
+    },
     Formatting {
         request: i64,
         edits: Vec<TextEdit>,
@@ -100,6 +108,9 @@ enum Pending {
     Definition,
     Rename,
     References,
+    Implementation,
+    SignatureHelp,
+    InlayHints,
     Formatting,
     CodeAction,
     CodeActionResolve,
@@ -323,6 +334,32 @@ impl LspClient {
         self.request(Pending::Rename, "textDocument/rename", params)
     }
 
+    /// `textDocument/implementation`; answered as an [`LspEvent::Definition`].
+    pub fn implementation(&self, uri: &Uri, line: u32, character: u32) -> Result<i64> {
+        self.request(
+            Pending::Implementation,
+            "textDocument/implementation",
+            position(uri, line, character),
+        )
+    }
+
+    pub fn signature_help(&self, uri: &Uri, line: u32, character: u32) -> Result<i64> {
+        self.request(
+            Pending::SignatureHelp,
+            "textDocument/signatureHelp",
+            position(uri, line, character),
+        )
+    }
+
+    /// Inlay hints for lines `start..end`.
+    pub fn inlay_hints(&self, uri: &Uri, start: u32, end: u32) -> Result<i64> {
+        let params = json!({
+            "textDocument": { "uri": uri },
+            "range": { "start": { "line": start, "character": 0 }, "end": { "line": end, "character": 0 } },
+        });
+        self.request(Pending::InlayHints, "textDocument/inlayHint", params)
+    }
+
     pub fn definition(&self, uri: &Uri, line: u32, character: u32) -> Result<i64> {
         self.request(
             Pending::Definition,
@@ -392,6 +429,18 @@ fn client_capabilities() -> ClientCapabilities {
             publish_diagnostics: Some(PublishDiagnosticsClientCapabilities::default()),
             rename: Some(RenameClientCapabilities::default()),
             references: Some(lsp_types::ReferenceClientCapabilities::default()),
+            implementation: Some(lsp_types::GotoCapability::default()),
+            signature_help: Some(lsp_types::SignatureHelpClientCapabilities {
+                signature_information: Some(lsp_types::SignatureInformationSettings {
+                    documentation_format: Some(vec![MarkupKind::PlainText]),
+                    parameter_information: Some(lsp_types::ParameterInformationSettings {
+                        label_offset_support: Some(true),
+                    }),
+                    active_parameter_support: Some(true),
+                }),
+                ..Default::default()
+            }),
+            inlay_hint: Some(lsp_types::InlayHintClientCapabilities::default()),
             formatting: Some(lsp_types::DocumentFormattingClientCapabilities::default()),
             code_action: Some(lsp_types::CodeActionClientCapabilities {
                 code_action_literal_support: Some(lsp_types::CodeActionLiteralSupport {
@@ -551,7 +600,15 @@ fn handle_response(
                 markdown,
             })
         }
-        Pending::Definition => {
+        Pending::SignatureHelp => Some(LspEvent::SignatureHelp {
+            request: id,
+            help: parse::<lsp_types::SignatureHelp>(result),
+        }),
+        Pending::InlayHints => Some(LspEvent::InlayHints {
+            request: id,
+            hints: parse::<Vec<lsp_types::InlayHint>>(result).unwrap_or_default(),
+        }),
+        Pending::Definition | Pending::Implementation => {
             let locations = match parse::<GotoDefinitionResponse>(result) {
                 None => Vec::new(),
                 Some(GotoDefinitionResponse::Scalar(l)) => vec![l],
