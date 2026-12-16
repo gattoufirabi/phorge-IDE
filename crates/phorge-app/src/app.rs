@@ -1,0 +1,1696 @@
+//! Application state and the per-frame orchestration of all views.
+
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crossbeam_channel::{Receiver, Sender, unbounded};
+use egui::{Context, Key, KeyboardShortcut, Modifiers, RichText};
+use phorge_config::{ConfigStore, Keymap, PanelSide, Settings, Theme};
+use phorge_core::text::{LineIndex, word_start};
+use phorge_core::{Document, DocumentId, ProjectTree, SearchOptions};
+use phorge_lsp::lsp_types::{CompletionItem, CompletionTextEdit, Diagnostic, DiagnosticSeverity};
+use phorge_lsp::{LspClient, LspEvent, uri};
+
+mod refactor;
+mod references;
+
+use crate::editor::{Diag, EditorStyle, OpenDoc, Severity, popup_anchor};
+use crate::find_bar::{FindBar, FindKey};
+
+type FindCache = (DocumentId, i32, FindKey);
+use crate::palette::{Palette, PaletteData, PaletteResult};
+use crate::panels::{self, BottomTab, FindPanelAction, FindState, Problem, References};
+use crate::settings_ui::{self, SettingsAction};
+use crate::tasks::{self, TaskEvent};
+use crate::{commands, theme};
+
+struct Project {
+    root: PathBuf,
+    tree: ProjectTree,
+}
+
+struct Completion {
+    doc: DocumentId,
+    items: Vec<CompletionItem>,
+    selected: usize,
+    anchor: usize,
+}
+
+enum CloseIntent {
+    Tab(usize),
+    App,
+}
+
+struct Lsp {
+    client: LspClient,
+    rx: Receiver<LspEvent>,
+    ready: bool,
+    name: String,
+}
+
+pub struct PhorgeApp {
+    store: ConfigStore,
+    settings: Settings,
+    themes: Vec<Theme>,
+    theme: Theme,
+    keymap: Keymap,
+    style_generation: u64,
+    config_errors: Vec<String>,
+    last_config_poll: f64,
+
+    project: Option<Project>,
+    docs: Vec<OpenDoc>,
+    active: usize,
+
+    lsp: Option<Lsp>,
+    lsp_status: String,
+    lsp_diags: HashMap<PathBuf, Vec<Diagnostic>>,
+    lsp_log: VecDeque<String>,
+    completion: Option<Completion>,
+    pending_completion: Option<(i64, DocumentId)>,
+    pending_hover: Option<i64>,
+    pending_definition: Option<i64>,
+    hover: Option<(DocumentId, String)>,
+
+    tasks_tx: Sender<TaskEvent>,
+    tasks_rx: Receiver<TaskEvent>,
+    bottom_tab: BottomTab,
+    run_output: Vec<String>,
+    find: FindState,
+
+    palette: Palette,
+    settings_open: bool,
+    confirm_close: Option<CloseIntent>,
+    allow_close: bool,
+    status: Option<(String, f64)>,
+
+    find_bar: FindBar,
+    /// (document, version, query+options) the current find hits belong to.
+    find_cache: Option<FindCache>,
+    rename: Option<refactor::RenameDialog>,
+    pending_rename: Option<refactor::PendingRename>,
+    replace_plan: Option<refactor::ReplacePlan>,
+    references: References,
+    pending_references: Option<references::PendingReferences>,
+}
+
+impl PhorgeApp {
+    pub fn new(cc: &eframe::CreationContext<'_>, initial_path: Option<PathBuf>) -> Self {
+        let mut config_errors = Vec::new();
+        let mut store = ConfigStore::new().unwrap_or_else(|e| {
+            config_errors.push(e.to_string());
+            ConfigStore::at(
+                &std::env::temp_dir().join("phorge"),
+                &std::env::temp_dir().join("phorge"),
+            )
+        });
+        let settings = store.load_settings().unwrap_or_else(|e| {
+            config_errors.push(e.to_string());
+            Settings::default()
+        });
+        let (tasks_tx, tasks_rx) = unbounded();
+        let mut app = Self {
+            store,
+            settings,
+            themes: Vec::new(),
+            theme: phorge_config::builtin_themes().remove(0),
+            keymap: Keymap::default(),
+            style_generation: 0,
+            config_errors,
+            last_config_poll: 0.0,
+            project: None,
+            docs: Vec::new(),
+            active: 0,
+            lsp: None,
+            lsp_status: "Language server: off".into(),
+            lsp_diags: HashMap::new(),
+            lsp_log: VecDeque::new(),
+            completion: None,
+            pending_completion: None,
+            pending_hover: None,
+            pending_definition: None,
+            hover: None,
+            tasks_tx,
+            tasks_rx,
+            bottom_tab: BottomTab::default(),
+            run_output: Vec::new(),
+            find: FindState {
+                only_php: true,
+                ..Default::default()
+            },
+            palette: Palette::default(),
+            settings_open: false,
+            confirm_close: None,
+            allow_close: false,
+            status: None,
+            find_bar: FindBar::default(),
+            find_cache: None,
+            rename: None,
+            pending_rename: None,
+            replace_plan: None,
+            references: References::default(),
+            pending_references: None,
+        };
+        app.reload_config_dependents(&cc.egui_ctx);
+
+        // Startup: explicit CLI path wins, else the last session.
+        let state = app.store.load_state();
+        match initial_path {
+            Some(p) if p.is_dir() => app.open_project(p),
+            Some(p) => {
+                if let Some(root) = phorge_core::project::find_project_root(&p) {
+                    app.open_project(root);
+                }
+                app.open_file(&p);
+            }
+            None if app.settings.ui.reopen_last_project => {
+                if let Some(root) = state.get("last_project").and_then(|v| v.as_str()) {
+                    let root = PathBuf::from(root);
+                    if root.is_dir() {
+                        app.open_project(root);
+                    }
+                }
+                for f in state
+                    .get("open_files")
+                    .and_then(|v| v.as_array())
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Some(p) = f.as_str().map(PathBuf::from).filter(|p| p.is_file()) {
+                        app.open_file(&p);
+                    }
+                }
+            }
+            None => {}
+        }
+        app
+    }
+
+    // ----- configuration -------------------------------------------------
+
+    fn reload_config_dependents(&mut self, ctx: &Context) {
+        let (themes, theme_errors) = self.store.load_themes();
+        let (keymap, key_errors) = Keymap::build(&self.settings.keymap);
+        self.themes = themes;
+        self.keymap = keymap;
+        self.config_errors
+            .retain(|e| !e.contains("theme") && !e.contains("keymap"));
+        self.config_errors.extend(theme_errors);
+        self.config_errors.extend(key_errors);
+        self.theme = self
+            .themes
+            .iter()
+            .find(|t| t.name == self.settings.theme)
+            .cloned()
+            .unwrap_or_else(|| self.themes[0].clone());
+        theme::apply(ctx, &self.theme, &self.settings);
+        self.style_generation += 1;
+    }
+
+    fn settings_changed(&mut self, ctx: &Context) {
+        if let Err(e) = self.store.save_settings(&self.settings) {
+            self.notify(format!("Could not save settings: {e}"));
+        }
+        self.reload_config_dependents(ctx);
+    }
+
+    fn poll_config(&mut self, ctx: &Context) {
+        let now = ctx.input(|i| i.time);
+        if now - self.last_config_poll < 1.0 {
+            return;
+        }
+        self.last_config_poll = now;
+        if self.store.settings_changed_on_disk() {
+            match self.store.load_settings() {
+                Ok(s) => {
+                    self.settings = s;
+                    self.config_errors.clear();
+                    self.reload_config_dependents(ctx);
+                    self.notify("Settings reloaded".into());
+                }
+                Err(e) => self.config_errors = vec![e.to_string()],
+            }
+        }
+    }
+
+    fn notify(&mut self, msg: String) {
+        log::info!("{msg}");
+        self.status = Some((msg, 0.0));
+    }
+
+    // ----- documents & project ------------------------------------------
+
+    fn open_project(&mut self, root: PathBuf) {
+        let root = std::fs::canonicalize(&root).map(strip_unc).unwrap_or(root);
+        let tree = ProjectTree::scan(
+            &root,
+            &self.settings.project.excluded_dirs,
+            self.settings.project.max_files,
+        );
+        self.project = Some(Project { root, tree });
+        self.start_lsp();
+    }
+
+    fn refresh_project(&mut self) {
+        if let Some(p) = &mut self.project {
+            p.tree = ProjectTree::scan(
+                &p.root,
+                &self.settings.project.excluded_dirs,
+                self.settings.project.max_files,
+            );
+        }
+    }
+
+    fn open_file(&mut self, path: &Path) {
+        let path = std::fs::canonicalize(path)
+            .map(strip_unc)
+            .unwrap_or_else(|_| path.to_path_buf());
+        if let Some(i) = self
+            .docs
+            .iter()
+            .position(|d| d.doc.path.as_deref() == Some(path.as_path()))
+        {
+            self.active = i;
+            return;
+        }
+        match Document::open(&path) {
+            Ok(doc) => {
+                let mut od = OpenDoc::new(doc);
+                if let Some(diags) = self.lsp_diags.get(&path) {
+                    od.lsp_diags = convert_lsp_diags(&od.doc.text, diags);
+                }
+                self.docs.push(od);
+                self.active = self.docs.len() - 1;
+            }
+            Err(e) => self.notify(e.to_string()),
+        }
+    }
+
+    fn active_doc(&mut self) -> Option<&mut OpenDoc> {
+        self.docs.get_mut(self.active)
+    }
+
+    fn save_doc(&mut self, i: usize, ctx: &Context) -> bool {
+        let editor_settings = self.settings.editor.clone();
+        let Some(od) = self.docs.get_mut(i) else {
+            return false;
+        };
+        if od.doc.path.is_none() {
+            let Some(path) = rfd::FileDialog::new()
+                .set_file_name("untitled.php")
+                .save_file()
+            else {
+                return false;
+            };
+            od.doc.path = Some(path);
+        }
+        od.prepare_save(&editor_settings);
+        if let Err(e) = od.doc.save() {
+            self.notify(e.to_string());
+            return false;
+        }
+        let path = od.doc.path.clone().unwrap_or_default();
+        let is_php = od.doc.is_php();
+        if let (Some(lsp), Ok(u)) = (&self.lsp, uri::from_path(&path)) {
+            let _ = lsp.client.did_save(&u);
+        }
+        if is_php && self.settings.php.lint_on_save {
+            tasks::lint(
+                self.tasks_tx.clone(),
+                self.settings.php.executable.clone(),
+                path.clone(),
+            );
+        }
+        // Editing the config inside the IDE applies it immediately.
+        if path == self.store.settings_path() {
+            self.last_config_poll = 0.0;
+            self.poll_config(ctx);
+        }
+        self.notify(format!("Saved {}", path.display()));
+        true
+    }
+
+    fn close_tab(&mut self, i: usize, force: bool) {
+        if i >= self.docs.len() {
+            return;
+        }
+        if !force && self.docs[i].doc.is_dirty() {
+            self.confirm_close = Some(CloseIntent::Tab(i));
+            return;
+        }
+        let od = self.docs.remove(i);
+        if let (Some(lsp), Some(path)) = (&self.lsp, &od.doc.path)
+            && od.lsp_version.is_some()
+            && let Ok(u) = uri::from_path(path)
+        {
+            let _ = lsp.client.did_close(&u);
+        }
+        if self.active >= self.docs.len() {
+            self.active = self.docs.len().saturating_sub(1);
+        }
+    }
+
+    fn goto(&mut self, path: &Path, line: usize) {
+        self.open_file(path);
+        if let Some(od) = self.active_doc() {
+            od.goto_line(line);
+        }
+    }
+
+    // ----- language server -------------------------------------------------
+
+    fn start_lsp(&mut self) {
+        self.lsp = None;
+        self.lsp_diags.clear();
+        for d in &mut self.docs {
+            d.lsp_version = None;
+            d.lsp_diags.clear();
+        }
+        let Some(project) = &self.project else { return };
+        let cfg = &self.settings.lsp;
+        if !cfg.enabled {
+            self.lsp_status = "Language server: disabled".into();
+            return;
+        }
+        let init = cfg
+            .initialization_options
+            .as_ref()
+            .and_then(|t| serde_json::to_value(t).ok());
+        match LspClient::spawn(&cfg.command, &cfg.args, &project.root, init) {
+            Ok((client, rx)) => {
+                self.lsp_status = format!("Language server: starting {}…", cfg.command);
+                self.lsp = Some(Lsp {
+                    client,
+                    rx,
+                    ready: false,
+                    name: cfg.command.clone(),
+                });
+            }
+            Err(e) => {
+                self.lsp_status = format!("Language server: unavailable ({e:#})");
+                self.lsp_log.push_back(self.lsp_status.clone());
+            }
+        }
+    }
+
+    fn poll_lsp(&mut self) {
+        let Some(lsp) = &mut self.lsp else { return };
+        let events: Vec<LspEvent> = lsp.rx.try_iter().collect();
+        for ev in events {
+            match ev {
+                LspEvent::Ready { server_name } => {
+                    if let Some(l) = &mut self.lsp {
+                        l.ready = true;
+                        l.name.clone_from(&server_name);
+                    }
+                    self.lsp_status = format!("{server_name} ready");
+                }
+                LspEvent::Diagnostics {
+                    uri: u,
+                    diagnostics,
+                } => {
+                    let Some(path) = uri::to_path(&u) else {
+                        continue;
+                    };
+                    let path = std::fs::canonicalize(&path).map(strip_unc).unwrap_or(path);
+                    if let Some(od) = self
+                        .docs
+                        .iter_mut()
+                        .find(|d| d.doc.path.as_deref() == Some(path.as_path()))
+                    {
+                        od.lsp_diags = convert_lsp_diags(&od.doc.text, &diagnostics);
+                        od.diags_changed();
+                    }
+                    if diagnostics.is_empty() {
+                        self.lsp_diags.remove(&path);
+                    } else {
+                        self.lsp_diags.insert(path, diagnostics);
+                    }
+                }
+                LspEvent::Completion { request, items } => {
+                    if let Some((id, doc)) = self.pending_completion
+                        && id == request
+                    {
+                        self.pending_completion = None;
+                        if let Some(od) = self.docs.iter().find(|d| d.doc.id == doc) {
+                            let anchor = word_start(&od.doc.text, od.cursor_byte());
+                            self.completion = (!items.is_empty()).then_some(Completion {
+                                doc,
+                                items,
+                                selected: 0,
+                                anchor,
+                            });
+                        }
+                    }
+                }
+                LspEvent::Hover { request, markdown } => {
+                    if self.pending_hover == Some(request) {
+                        self.pending_hover = None;
+                        if markdown.trim().is_empty() {
+                            self.notify("No documentation found".into());
+                        } else if let Some(od) = self.docs.get(self.active) {
+                            self.hover = Some((od.doc.id, markdown));
+                        }
+                    }
+                }
+                LspEvent::Definition { request, locations } => {
+                    if self.pending_definition == Some(request) {
+                        self.pending_definition = None;
+                        match locations.first() {
+                            Some(loc) => {
+                                if let Some(path) = uri::to_path(&loc.uri) {
+                                    self.open_file(&path);
+                                    if let Some(od) = self.active_doc() {
+                                        let text = &od.doc.text;
+                                        let byte = LineIndex::new(text).lsp_to_byte(
+                                            text,
+                                            loc.range.start.line,
+                                            loc.range.start.character,
+                                        );
+                                        od.goto_byte(byte);
+                                    }
+                                }
+                            }
+                            None => self.notify("No definition found".into()),
+                        }
+                    }
+                }
+                LspEvent::Rename { request, files } => self.on_rename_result(request, files),
+                LspEvent::References { request, locations } => {
+                    self.on_references_result(request, locations);
+                }
+                LspEvent::Log(line) => {
+                    self.lsp_log.push_back(line);
+                    if self.lsp_log.len() > 2000 {
+                        self.lsp_log.pop_front();
+                    }
+                }
+                LspEvent::Exited(reason) => {
+                    self.lsp_status = format!("Language server stopped: {reason}");
+                    self.lsp_log.push_back(self.lsp_status.clone());
+                    self.lsp = None;
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Sends didOpen/didChange for PHP documents whose text changed.
+    fn sync_lsp(&mut self) {
+        let Some(lsp) = &self.lsp else { return };
+        if !lsp.ready {
+            return;
+        }
+        for od in &mut self.docs {
+            let (Some(path), true) = (&od.doc.path, od.doc.is_php()) else {
+                continue;
+            };
+            if od.lsp_version == Some(od.doc.version) {
+                continue;
+            }
+            let Ok(u) = uri::from_path(path) else {
+                continue;
+            };
+            let res = if od.lsp_version.is_none() {
+                lsp.client.did_open(&u, &od.doc.text, od.doc.version)
+            } else {
+                lsp.client.did_change(&u, &od.doc.text, od.doc.version)
+            };
+            if res.is_ok() {
+                od.lsp_version = Some(od.doc.version);
+            }
+        }
+    }
+
+    /// Position of the active cursor as (uri, line, utf16 col).
+    fn lsp_position(&self) -> Option<(phorge_lsp::lsp_types::Uri, u32, u32)> {
+        let od = self.docs.get(self.active)?;
+        let u = uri::from_path(od.doc.path.as_ref()?).ok()?;
+        let text = &od.doc.text;
+        let (line, col) = LineIndex::new(text).byte_to_lsp(text, od.cursor_byte());
+        Some((u, line, col))
+    }
+
+    fn request_completion(&mut self) {
+        self.sync_lsp();
+        let Some((u, line, col)) = self.lsp_position() else {
+            return;
+        };
+        let Some(lsp) = self.lsp.as_ref().filter(|l| l.ready) else {
+            return;
+        };
+        if let (Ok(id), Some(od)) = (
+            lsp.client.completion(&u, line, col),
+            self.docs.get(self.active),
+        ) {
+            self.pending_completion = Some((id, od.doc.id));
+        }
+    }
+
+    fn request_definition(&mut self) {
+        self.sync_lsp();
+        let Some((u, line, col)) = self.lsp_position() else {
+            return;
+        };
+        match self.lsp.as_ref().filter(|l| l.ready) {
+            Some(lsp) => self.pending_definition = lsp.client.definition(&u, line, col).ok(),
+            None => self.notify("Go to definition needs a running language server".into()),
+        }
+    }
+
+    fn request_hover(&mut self) {
+        self.sync_lsp();
+        let Some((u, line, col)) = self.lsp_position() else {
+            return;
+        };
+        if let Some(lsp) = self.lsp.as_ref().filter(|l| l.ready) {
+            self.pending_hover = lsp.client.hover(&u, line, col).ok();
+        }
+    }
+
+    // ----- completion popup -------------------------------------------------
+
+    fn filtered_completions(&self) -> Vec<usize> {
+        let Some(c) = &self.completion else {
+            return Vec::new();
+        };
+        let Some(od) = self.docs.iter().find(|d| d.doc.id == c.doc) else {
+            return Vec::new();
+        };
+        let cur = od.cursor_byte();
+        let prefix = od.doc.text.get(c.anchor..cur).unwrap_or("");
+        let prefix = prefix.trim_start_matches('$');
+        let mut scored: Vec<(i64, usize)> = c
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(i, it)| {
+                let key = it
+                    .filter_text
+                    .as_deref()
+                    .unwrap_or(&it.label)
+                    .trim_start_matches('$');
+                phorge_core::project::fuzzy_score(key, prefix).map(|s| (s, i))
+            })
+            .collect();
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        scored.into_iter().map(|(_, i)| i).take(100).collect()
+    }
+
+    fn handle_completion_keys(&mut self, ctx: &Context) {
+        let Some(c) = &self.completion else { return };
+        // Close when the cursor left the word being completed.
+        let valid = self.docs.get(self.active).is_some_and(|od| {
+            od.doc.id == c.doc && {
+                let cur = od.cursor_byte();
+                cur >= c.anchor
+                    && !od.doc.text[c.anchor.min(cur)..cur].contains(char::is_whitespace)
+            }
+        });
+        if !valid {
+            self.completion = None;
+            return;
+        }
+        let visible = self.filtered_completions();
+        let (up, down, accept, esc) = ctx.input_mut(|i| {
+            (
+                i.consume_key(Modifiers::NONE, Key::ArrowUp),
+                i.consume_key(Modifiers::NONE, Key::ArrowDown),
+                i.consume_key(Modifiers::NONE, Key::Enter)
+                    || i.consume_key(Modifiers::NONE, Key::Tab),
+                i.consume_key(Modifiers::NONE, Key::Escape),
+            )
+        });
+        let Some(c) = &mut self.completion else {
+            return;
+        };
+        if esc || visible.is_empty() {
+            self.completion = None;
+            return;
+        }
+        let pos = visible.iter().position(|&i| i == c.selected).unwrap_or(0);
+        if up {
+            c.selected = visible[pos.saturating_sub(1)];
+        } else if down {
+            c.selected = visible[(pos + 1).min(visible.len() - 1)];
+        } else if !visible.contains(&c.selected) {
+            c.selected = visible[0];
+        }
+        if accept {
+            self.accept_completion();
+        }
+    }
+
+    fn accept_completion(&mut self) {
+        let Some(c) = self.completion.take() else {
+            return;
+        };
+        let Some(item) = c.items.get(c.selected) else {
+            return;
+        };
+        let Some(od) = self.docs.iter_mut().find(|d| d.doc.id == c.doc) else {
+            return;
+        };
+        let text = &od.doc.text;
+        let cur = od.cursor_byte();
+        let (start, insert) = match &item.text_edit {
+            Some(CompletionTextEdit::Edit(e)) => {
+                let s = LineIndex::new(text).lsp_to_byte(
+                    text,
+                    e.range.start.line,
+                    e.range.start.character,
+                );
+                (s.min(cur), e.new_text.clone())
+            }
+            Some(CompletionTextEdit::InsertAndReplace(e)) => {
+                let s = LineIndex::new(text).lsp_to_byte(
+                    text,
+                    e.replace.start.line,
+                    e.replace.start.character,
+                );
+                (s.min(cur), e.new_text.clone())
+            }
+            None => (
+                c.anchor,
+                item.insert_text
+                    .clone()
+                    .unwrap_or_else(|| item.label.clone()),
+            ),
+        };
+        let start_c = phorge_core::text::byte_to_char(text, start);
+        let cur_c = od.cursor;
+        let end_c = start_c + insert.chars().count();
+        od.replace_chars(start_c..cur_c, &insert, end_c);
+        od.request_focus = true;
+    }
+
+    fn show_completion_popup(&mut self, ctx: &Context) {
+        let visible = self.filtered_completions();
+        let Some(c) = &self.completion else { return };
+        let Some(anchor) = self
+            .docs
+            .get(self.active)
+            .and_then(|od| popup_anchor(od.cursor_rect))
+        else {
+            return;
+        };
+        let mut clicked = None;
+        egui::Area::new("completion".into())
+            .order(egui::Order::Foreground)
+            .fixed_pos(anchor)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_min_width(320.0);
+                    egui::ScrollArea::vertical()
+                        .max_height(260.0)
+                        .show(ui, |ui| {
+                            for &i in &visible {
+                                let it = &c.items[i];
+                                let sel = i == c.selected;
+                                let r = ui.horizontal(|ui| {
+                                    let r = ui.selectable_label(
+                                        sel,
+                                        RichText::new(&it.label).monospace(),
+                                    );
+                                    if let Some(d) = &it.detail {
+                                        ui.weak(d.chars().take(60).collect::<String>());
+                                    }
+                                    r
+                                });
+                                if sel {
+                                    r.inner.scroll_to_me(None);
+                                }
+                                if r.inner.clicked() {
+                                    clicked = Some(i);
+                                }
+                            }
+                        });
+                });
+            });
+        if let Some(i) = clicked
+            && let Some(c) = &mut self.completion
+        {
+            c.selected = i;
+            self.accept_completion();
+        }
+    }
+
+    fn show_hover(&mut self, ctx: &Context) {
+        let Some((doc, text)) = &self.hover else {
+            return;
+        };
+        let od = self.docs.get(self.active);
+        if od.is_none_or(|o| o.doc.id != *doc)
+            || ctx.input(|i| i.key_pressed(Key::Escape) || i.pointer.any_click())
+        {
+            self.hover = None;
+            return;
+        }
+        let Some(anchor) = od.and_then(|o| popup_anchor(o.cursor_rect)) else {
+            return;
+        };
+        egui::Area::new("hover".into())
+            .order(egui::Order::Foreground)
+            .fixed_pos(anchor)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_max_width(560.0);
+                    egui::ScrollArea::vertical()
+                        .max_height(320.0)
+                        .show(ui, |ui| {
+                            for block in text.split("```").enumerate() {
+                                let (i, chunk) = block;
+                                let chunk = chunk.trim_start_matches("php").trim();
+                                if chunk.is_empty() {
+                                    continue;
+                                }
+                                if i % 2 == 1 {
+                                    ui.label(RichText::new(chunk).monospace());
+                                } else {
+                                    ui.label(chunk.replace("**", "").replace("__", ""));
+                                }
+                            }
+                        });
+                });
+            });
+    }
+
+    // ----- commands -----------------------------------------------------------
+
+    fn handle_shortcuts(&mut self, ctx: &Context) {
+        if self.confirm_close.is_some() || self.rename.is_some() || self.replace_plan.is_some() {
+            return;
+        }
+        let mut bindings: Vec<(String, KeyboardShortcut, Modifiers)> = self
+            .keymap
+            .bindings
+            .iter()
+            .filter_map(|(cmd, sc)| {
+                let key =
+                    Key::from_name(&sc.key).or_else(|| Key::from_name(&sc.key.to_uppercase()))?;
+                let mut m = Modifiers::NONE;
+                if sc.ctrl {
+                    m |= Modifiers::COMMAND;
+                }
+                if sc.shift {
+                    m |= Modifiers::SHIFT;
+                }
+                if sc.alt {
+                    m |= Modifiers::ALT;
+                }
+                Some((cmd.clone(), KeyboardShortcut::new(m, key), m))
+            })
+            .collect();
+        // Most specific chords first, and require exact shift/alt state.
+        bindings.sort_by_key(|(_, _, m)| {
+            std::cmp::Reverse(u8::from(m.shift) + u8::from(m.alt) + u8::from(m.command))
+        });
+        let mut fired = Vec::new();
+        ctx.input_mut(|i| {
+            for (cmd, sc, m) in &bindings {
+                if i.modifiers.shift == m.shift
+                    && i.modifiers.alt == m.alt
+                    && i.consume_shortcut(sc)
+                {
+                    fired.push(cmd.clone());
+                }
+            }
+        });
+        for cmd in fired {
+            self.run_command(ctx, &cmd);
+        }
+    }
+
+    fn run_command(&mut self, ctx: &Context, id: &str) {
+        match id {
+            "file.new" => {
+                self.docs.push(OpenDoc::new(Document::new_untitled()));
+                self.active = self.docs.len() - 1;
+            }
+            "file.open" => {
+                let mut dlg = rfd::FileDialog::new()
+                    .add_filter("PHP", &["php", "phtml", "inc"])
+                    .add_filter("All", &["*"]);
+                if let Some(p) = &self.project {
+                    dlg = dlg.set_directory(&p.root);
+                }
+                if let Some(path) = dlg.pick_file() {
+                    self.open_file(&path);
+                }
+            }
+            "file.save" => {
+                self.save_doc(self.active, ctx);
+            }
+            "file.save_as" => {
+                if let Some(od) = self.active_doc()
+                    && let Some(path) = rfd::FileDialog::new()
+                        .set_file_name(od.doc.title())
+                        .save_file()
+                {
+                    od.doc.path = Some(path);
+                    od.lsp_version = None;
+                    self.save_doc(self.active, ctx);
+                }
+            }
+            "file.save_all" => {
+                for i in 0..self.docs.len() {
+                    if self.docs[i].doc.is_dirty() && self.docs[i].doc.path.is_some() {
+                        self.save_doc(i, ctx);
+                    }
+                }
+            }
+            "file.close" => self.close_tab(self.active, false),
+            "project.open" => {
+                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                    self.open_project(dir);
+                }
+            }
+            "project.refresh" => self.refresh_project(),
+            "project.close" => {
+                self.project = None;
+                self.lsp = None;
+                self.lsp_status = "Language server: off".into();
+            }
+            "palette.open" => self.palette.open(">"),
+            "navigate.file" => self.palette.open(""),
+            "navigate.symbol" => self.palette.open("@"),
+            "navigate.line" => self.palette.open(":"),
+            "navigate.definition" => self.request_definition(),
+            "search.in_files" => {
+                self.settings.ui.show_bottom_panel = true;
+                self.bottom_tab = BottomTab::Find;
+                self.find.focus = true;
+                if let Some(od) = self.docs.get(self.active)
+                    && !od.selection.is_empty()
+                {
+                    let t = &od.doc.text;
+                    let (a, b) = (
+                        phorge_core::text::char_to_byte(t, od.selection.start),
+                        phorge_core::text::char_to_byte(t, od.selection.end),
+                    );
+                    if !t[a..b].contains('\n') {
+                        self.find.query = t[a..b].to_owned();
+                    }
+                }
+            }
+            "editor.complete" => self.request_completion(),
+            "editor.hover" => self.request_hover(),
+            "editor.duplicate_line" => self
+                .active_doc()
+                .into_iter()
+                .for_each(OpenDoc::duplicate_line),
+            "editor.delete_line" => self.active_doc().into_iter().for_each(OpenDoc::delete_line),
+            "editor.toggle_comment" => self
+                .active_doc()
+                .into_iter()
+                .for_each(OpenDoc::toggle_comment),
+            "php.run" => {
+                let Some(od) = self.docs.get(self.active) else {
+                    return;
+                };
+                if od.doc.is_dirty() {
+                    self.save_doc(self.active, ctx);
+                }
+                let Some(path) = self.docs.get(self.active).and_then(|d| d.doc.path.clone()) else {
+                    return;
+                };
+                let cwd = self.project.as_ref().map_or_else(
+                    || path.parent().map(Path::to_path_buf).unwrap_or_default(),
+                    |p| p.root.clone(),
+                );
+                self.run_output.clear();
+                self.settings.ui.show_bottom_panel = true;
+                self.bottom_tab = BottomTab::Run;
+                tasks::run_php(
+                    self.tasks_tx.clone(),
+                    self.settings.php.executable.clone(),
+                    path,
+                    cwd,
+                );
+            }
+            "php.lint" => {
+                if let Some(path) = self.docs.get(self.active).and_then(|d| d.doc.path.clone()) {
+                    tasks::lint(
+                        self.tasks_tx.clone(),
+                        self.settings.php.executable.clone(),
+                        path,
+                    );
+                }
+            }
+            "lsp.restart" => self.start_lsp(),
+            "find.open" => self.open_find(false),
+            "find.replace" => self.open_find(true),
+            "find.next" => self.find_step(true),
+            "find.prev" => self.find_step(false),
+            "refactor.rename" => self.start_rename(),
+            "navigate.references" => self.find_references(),
+            "view.project_panel" => toggle(&mut self.settings.ui.show_project_panel),
+            "view.structure_panel" => toggle(&mut self.settings.ui.show_structure_panel),
+            "view.bottom_panel" => toggle(&mut self.settings.ui.show_bottom_panel),
+            "view.status_bar" => toggle(&mut self.settings.ui.show_status_bar),
+            "view.menu_bar" => toggle(&mut self.settings.ui.show_menu_bar),
+            "view.zoom_in" => self.settings.ui.scale = (self.settings.ui.scale + 0.1).min(3.0),
+            "view.zoom_out" => self.settings.ui.scale = (self.settings.ui.scale - 0.1).max(0.5),
+            "view.zoom_reset" => self.settings.ui.scale = 1.0,
+            "view.next_tab" if !self.docs.is_empty() => {
+                self.active = (self.active + 1) % self.docs.len()
+            }
+            "view.prev_tab" if !self.docs.is_empty() => {
+                self.active = (self.active + self.docs.len() - 1) % self.docs.len();
+            }
+            "settings.open" => self.settings_open = true,
+            "settings.edit_file" => self.open_file(&self.store.settings_path()),
+            "settings.open_themes" => {
+                let dir = self.store.themes_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                open_in_file_manager(&dir);
+            }
+            "settings.reload" => {
+                self.last_config_poll = 0.0;
+                if let Ok(s) = self.store.load_settings() {
+                    self.settings = s;
+                }
+                self.reload_config_dependents(ctx);
+            }
+            "app.quit" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            _ => {}
+        }
+        if id.starts_with("view.") {
+            self.settings_changed(ctx);
+        }
+    }
+
+    fn poll_tasks(&mut self) {
+        let events: Vec<TaskEvent> = self.tasks_rx.try_iter().collect();
+        for ev in events {
+            match ev {
+                TaskEvent::ReferencesDone { symbol, result } => {
+                    self.on_reference_search(symbol, result)
+                }
+                TaskEvent::SearchDone { query, result } => {
+                    if query != self.find.query {
+                        continue;
+                    }
+                    self.find.running = false;
+                    match result {
+                        Ok(hits) => {
+                            self.find.results = hits;
+                            self.find.error = None;
+                        }
+                        Err(e) => self.find.error = Some(e),
+                    }
+                }
+                TaskEvent::RunOutput(l) => self.run_output.push(l),
+                TaskEvent::RunFinished(l) => self.run_output.push(l),
+                TaskEvent::Lint {
+                    path,
+                    problems,
+                    ok_message,
+                } => {
+                    if let Some(od) = self
+                        .docs
+                        .iter_mut()
+                        .find(|d| d.doc.path.as_deref() == Some(path.as_path()))
+                    {
+                        let idx = LineIndex::new(&od.doc.text);
+                        od.lint_diags = problems
+                            .iter()
+                            .map(|(line, msg)| {
+                                let start = idx.line_start(*line).unwrap_or(0);
+                                let end = idx
+                                    .line_start(line + 1)
+                                    .map_or(od.doc.text.len(), |e| e.saturating_sub(1));
+                                Diag {
+                                    start,
+                                    end,
+                                    severity: Severity::Error,
+                                    message: msg.clone(),
+                                    source: "php -l",
+                                }
+                            })
+                            .collect();
+                        od.diags_changed();
+                    }
+                    if let Some(m) = ok_message {
+                        self.notify(m);
+                    }
+                }
+            }
+        }
+    }
+
+    fn collect_problems(&self) -> Vec<Problem> {
+        let mut out = Vec::new();
+        let mut covered = std::collections::HashSet::new();
+        for od in &self.docs {
+            let idx = LineIndex::new(&od.doc.text);
+            if let Some(p) = &od.doc.path {
+                covered.insert(p.clone());
+            }
+            for d in od.all_diags() {
+                out.push(Problem {
+                    path: od.doc.path.clone(),
+                    title: od.doc.title(),
+                    line: idx.line_of_byte(d.start.min(od.doc.text.len())),
+                    message: d.message.clone(),
+                    source: d.source.to_owned(),
+                    is_error: d.severity == Severity::Error,
+                });
+            }
+        }
+        for (path, diags) in &self.lsp_diags {
+            if covered.contains(path) {
+                continue;
+            }
+            for d in diags {
+                out.push(Problem {
+                    path: Some(path.clone()),
+                    title: path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                    line: d.range.start.line as usize,
+                    message: d.message.clone(),
+                    source: "lsp".into(),
+                    is_error: d.severity == Some(DiagnosticSeverity::ERROR),
+                });
+            }
+        }
+        out.sort_by_key(|p| !p.is_error);
+        out
+    }
+
+    // ----- layout --------------------------------------------------------------
+
+    fn menu_bar(&mut self, ctx: &Context) {
+        let mut cmd: Option<&'static str> = None;
+        egui::TopBottomPanel::top("menu").show(ctx, |ui| {
+            egui::MenuBar::new().ui(ui, |ui| {
+                let mut item = |ui: &mut egui::Ui, id: &'static str| {
+                    let sc = self
+                        .keymap
+                        .shortcut_for(id)
+                        .map(ToString::to_string)
+                        .unwrap_or_default();
+                    let label = commands::label(id);
+                    let label = label.split_once(": ").map_or(label, |(_, l)| l);
+                    if ui.add(egui::Button::new(label).shortcut_text(sc)).clicked() {
+                        cmd = Some(id);
+                        ui.close();
+                    }
+                };
+                ui.menu_button("File", |ui| {
+                    for id in [
+                        "file.new",
+                        "file.open",
+                        "project.open",
+                        "file.save",
+                        "file.save_as",
+                        "file.save_all",
+                        "file.close",
+                        "project.close",
+                        "app.quit",
+                    ] {
+                        item(ui, id);
+                    }
+                });
+                ui.menu_button("Edit", |ui| {
+                    for id in [
+                        "find.open",
+                        "find.replace",
+                        "find.next",
+                        "find.prev",
+                        "refactor.rename",
+                        "navigate.references",
+                        "editor.complete",
+                        "editor.duplicate_line",
+                        "editor.delete_line",
+                        "editor.toggle_comment",
+                        "search.in_files",
+                    ] {
+                        item(ui, id);
+                    }
+                });
+                ui.menu_button("Navigate", |ui| {
+                    for id in [
+                        "navigate.file",
+                        "navigate.symbol",
+                        "navigate.line",
+                        "navigate.definition",
+                        "editor.hover",
+                    ] {
+                        item(ui, id);
+                    }
+                });
+                ui.menu_button("View", |ui| {
+                    for id in [
+                        "palette.open",
+                        "view.project_panel",
+                        "view.structure_panel",
+                        "view.bottom_panel",
+                        "view.status_bar",
+                        "view.menu_bar",
+                        "view.zoom_in",
+                        "view.zoom_out",
+                        "view.zoom_reset",
+                    ] {
+                        item(ui, id);
+                    }
+                });
+                ui.menu_button("Run", |ui| {
+                    for id in ["php.run", "php.lint", "lsp.restart"] {
+                        item(ui, id);
+                    }
+                });
+                ui.menu_button("Settings", |ui| {
+                    for id in [
+                        "settings.open",
+                        "settings.edit_file",
+                        "settings.open_themes",
+                        "settings.reload",
+                    ] {
+                        item(ui, id);
+                    }
+                });
+            });
+        });
+        if let Some(id) = cmd {
+            self.run_command(ctx, id);
+        }
+    }
+
+    fn status_bar(&mut self, ctx: &Context) {
+        let now = ctx.input(|i| i.time);
+        if let Some((_, t)) = &mut self.status {
+            if *t == 0.0 {
+                *t = now;
+            } else if now - *t > 5.0 {
+                self.status = None;
+            }
+        }
+        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                if let Some(p) = &self.project {
+                    ui.label(RichText::new(p.root.display().to_string()).small());
+                    ui.separator();
+                }
+                let lsp_color = if self.lsp.as_ref().is_some_and(|l| l.ready) {
+                    ui.visuals().text_color()
+                } else {
+                    ui.visuals().weak_text_color()
+                };
+                ui.label(RichText::new(&self.lsp_status).small().color(lsp_color));
+                if let Some((msg, _)) = &self.status {
+                    ui.separator();
+                    ui.label(RichText::new(msg).small());
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if let Some(od) = self.docs.get(self.active) {
+                        let text = &od.doc.text;
+                        let byte = od.cursor_byte();
+                        let line = LineIndex::new(text).line_of_byte(byte);
+                        let col = text[..byte]
+                            .rsplit('\n')
+                            .next()
+                            .map_or(0, |l| l.chars().count());
+                        ui.label(RichText::new(format!("{}:{}", line + 1, col + 1)).small());
+                        ui.label(
+                            RichText::new(if od.doc.is_php() { "PHP" } else { "Text" }).small(),
+                        );
+                        ui.label(RichText::new("UTF-8").small());
+                    }
+                });
+            });
+        });
+    }
+
+    fn side_panels(&mut self, ctx: &Context) {
+        let ui_s = self.settings.ui.clone();
+        let mut open: Option<PathBuf> = None;
+        let mut goto_byte: Option<usize> = None;
+        let active_path = self.docs.get(self.active).and_then(|d| d.doc.path.clone());
+
+        let project_panel = |side: PanelSide| match side {
+            PanelSide::Left => egui::SidePanel::left("project"),
+            PanelSide::Right => egui::SidePanel::right("project"),
+        };
+        if ui_s.show_project_panel {
+            project_panel(ui_s.project_panel_side)
+                .default_width(ui_s.project_panel_width)
+                .resizable(true)
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.strong("Project");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("⟳").on_hover_text("Refresh").clicked() {
+                                self.refresh_project();
+                            }
+                        });
+                    });
+                    ui.separator();
+                    egui::ScrollArea::both()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| match &self.project {
+                            Some(p) => {
+                                egui::CollapsingHeader::new(format!("📂 {}", p.tree.root.name))
+                                    .default_open(true)
+                                    .show(ui, |ui| {
+                                        panels::project_tree(
+                                            ui,
+                                            &p.tree.root,
+                                            active_path.as_deref(),
+                                            &mut open,
+                                        )
+                                    });
+                            }
+                            None => {
+                                ui.weak("No project open.");
+                                if ui.button("Open folder…").clicked()
+                                    && let Some(dir) = rfd::FileDialog::new().pick_folder()
+                                {
+                                    open = Some(dir);
+                                }
+                            }
+                        });
+                });
+        }
+
+        if ui_s.show_structure_panel {
+            let panel = match ui_s.structure_panel_side {
+                PanelSide::Left => egui::SidePanel::left("structure"),
+                PanelSide::Right => egui::SidePanel::right("structure"),
+            };
+            panel
+                .default_width(ui_s.structure_panel_width)
+                .resizable(true)
+                .show(ctx, |ui| {
+                    ui.strong("Structure");
+                    ui.separator();
+                    egui::ScrollArea::both()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| match self.docs.get(self.active) {
+                            Some(od) if !od.outline.is_empty() => {
+                                panels::structure(ui, &od.outline, &mut goto_byte)
+                            }
+                            _ => {
+                                ui.weak("No symbols.");
+                            }
+                        });
+                });
+        }
+
+        if let Some(p) = open {
+            if p.is_dir() {
+                self.open_project(p);
+            } else {
+                self.open_file(&p);
+            }
+        }
+        if let (Some(b), Some(od)) = (goto_byte, self.active_doc()) {
+            od.goto_byte(b);
+        }
+    }
+
+    fn bottom_panel(&mut self, ctx: &Context) {
+        if !self.settings.ui.show_bottom_panel {
+            return;
+        }
+        let problems = self.collect_problems();
+        let mut goto: Option<(PathBuf, usize)> = None;
+        let mut find_action = FindPanelAction::None;
+        egui::TopBottomPanel::bottom("bottom")
+            .resizable(true)
+            .default_height(self.settings.ui.bottom_panel_height)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    let errors = problems.iter().filter(|p| p.is_error).count();
+                    ui.selectable_value(
+                        &mut self.bottom_tab,
+                        BottomTab::Problems,
+                        format!("Problems ({errors})"),
+                    );
+                    ui.selectable_value(&mut self.bottom_tab, BottomTab::Find, "Find");
+                    ui.selectable_value(&mut self.bottom_tab, BottomTab::Run, "Run");
+                    let refs = if self.references.symbol.is_empty() {
+                        "References".to_owned()
+                    } else {
+                        format!("References ({})", self.references.items.len())
+                    };
+                    ui.selectable_value(&mut self.bottom_tab, BottomTab::References, refs);
+                    ui.selectable_value(&mut self.bottom_tab, BottomTab::Log, "Language Server");
+                });
+                ui.separator();
+                match self.bottom_tab {
+                    BottomTab::Problems => panels::problems(ui, &problems, &mut goto),
+                    BottomTab::Find => {
+                        let root = self.project.as_ref().map(|p| p.root.as_path());
+                        find_action = panels::find(ui, &mut self.find, root, &mut goto);
+                    }
+                    BottomTab::Run => panels::lines(ui, &self.run_output, "run"),
+                    BottomTab::References => {
+                        let root = self.project.as_ref().map(|p| p.root.as_path());
+                        panels::references(ui, &self.references, root, &mut goto);
+                    }
+                    BottomTab::Log => {
+                        let lines: Vec<String> = self.lsp_log.iter().cloned().collect();
+                        panels::lines(ui, &lines, "lsp-log");
+                    }
+                }
+            });
+        if find_action == FindPanelAction::ReplaceAll {
+            self.plan_replace_in_files();
+        }
+        if find_action == FindPanelAction::Search
+            && let Some(p) = &self.project
+        {
+            self.find.running = true;
+            self.find.results.clear();
+            let opts = SearchOptions {
+                regex: self.find.regex,
+                case_sensitive: self.find.case_sensitive,
+                whole_word: self.find.whole_word,
+                extensions: if self.find.only_php {
+                    vec!["php".into(), "phtml".into(), "inc".into()]
+                } else {
+                    Vec::new()
+                },
+                max_hits: 5_000,
+            };
+            tasks::search(
+                self.tasks_tx.clone(),
+                p.root.clone(),
+                self.find.query.clone(),
+                opts,
+            );
+        }
+        if let Some((path, line)) = goto {
+            self.goto(&path, line);
+        }
+    }
+
+    fn central(&mut self, ctx: &Context) {
+        let mut close: Option<usize> = None;
+        let mut trigger = false;
+        let mut ctrl_click = false;
+        let popup_open = self.completion.is_some();
+        let frame = egui::Frame::central_panel(&ctx.style())
+            .fill(theme::c32(self.theme.ui.editor_background))
+            .inner_margin(0.0);
+        egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
+            if self.docs.is_empty() {
+                self.welcome(ui);
+                return;
+            }
+            // Tabs.
+            egui::Frame::new()
+                .fill(theme::c32(self.theme.ui.panel))
+                .inner_margin(4.0)
+                .show(ui, |ui| {
+                    egui::ScrollArea::horizontal()
+                        .id_salt("tabs")
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                for (i, od) in self.docs.iter().enumerate() {
+                                    let title = if od.doc.is_dirty() {
+                                        format!("• {}", od.doc.title())
+                                    } else {
+                                        od.doc.title()
+                                    };
+                                    let r = ui.selectable_label(i == self.active, title);
+                                    if let Some(p) = &od.doc.path {
+                                        r.clone().on_hover_text(p.display().to_string());
+                                    }
+                                    if r.clicked() {
+                                        self.active = i;
+                                    }
+                                    if r.middle_clicked() {
+                                        close = Some(i);
+                                    }
+                                    if ui.small_button("×").clicked() {
+                                        close = Some(i);
+                                    }
+                                    ui.add_space(6.0);
+                                }
+                            });
+                        });
+                });
+            self.update_find_hits();
+            self.find_bar_ui(ui);
+            let style = EditorStyle {
+                theme: &self.theme,
+                settings: &self.settings.editor,
+                generation: self.style_generation,
+            };
+            if let Some(od) = self.docs.get_mut(self.active) {
+                let out = od.show(ui, &style, popup_open);
+                trigger = out.completion_trigger;
+                ctrl_click = out.ctrl_clicked;
+            }
+        });
+        if let Some(i) = close {
+            self.close_tab(i, false);
+        }
+        if trigger && self.completion.is_none() {
+            self.request_completion();
+        }
+        if ctrl_click {
+            self.request_definition();
+        }
+    }
+
+    fn welcome(&mut self, ui: &mut egui::Ui) {
+        let mut cmd = None;
+        ui.vertical_centered(|ui| {
+            ui.add_space(ui.available_height() * 0.25);
+            ui.heading("Phorge");
+            ui.weak("A customizable PHP IDE");
+            ui.add_space(16.0);
+            for id in [
+                "project.open",
+                "file.open",
+                "file.new",
+                "palette.open",
+                "settings.open",
+            ] {
+                let sc = self
+                    .keymap
+                    .shortcut_for(id)
+                    .map(ToString::to_string)
+                    .unwrap_or_default();
+                if ui
+                    .add(
+                        egui::Button::new(commands::label(id))
+                            .shortcut_text(sc)
+                            .min_size(egui::vec2(320.0, 0.0)),
+                    )
+                    .clicked()
+                {
+                    cmd = Some(id);
+                }
+            }
+        });
+        if let Some(id) = cmd {
+            self.run_command(ui.ctx(), id);
+        }
+    }
+
+    fn close_dialog(&mut self, ctx: &Context) {
+        let Some(intent) = &self.confirm_close else {
+            return;
+        };
+        let dirty: Vec<usize> = match intent {
+            CloseIntent::Tab(i) => vec![*i],
+            CloseIntent::App => (0..self.docs.len())
+                .filter(|&i| self.docs[i].doc.is_dirty())
+                .collect(),
+        };
+        let names: Vec<String> = dirty
+            .iter()
+            .filter_map(|&i| self.docs.get(i))
+            .map(|d| d.doc.title())
+            .collect();
+        let mut choice = None;
+        egui::Modal::new("confirm_close".into()).show(ctx, |ui| {
+            ui.heading("Unsaved changes");
+            ui.label(format!("Save changes to {}?", names.join(", ")));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Save").clicked() {
+                    choice = Some(0);
+                }
+                if ui.button("Don't save").clicked() {
+                    choice = Some(1);
+                }
+                if ui.button("Cancel").clicked() {
+                    choice = Some(2);
+                }
+            });
+        });
+        let Some(choice) = choice else { return };
+        let intent = self.confirm_close.take();
+        if choice == 2 {
+            return;
+        }
+        if choice == 0 {
+            for &i in &dirty {
+                if !self.save_doc(i, ctx) {
+                    return;
+                }
+            }
+        }
+        match intent {
+            Some(CloseIntent::Tab(i)) => self.close_tab(i, true),
+            Some(CloseIntent::App) => {
+                self.allow_close = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            None => {}
+        }
+    }
+
+    fn persist_session(&self) {
+        let mut state = toml::Table::new();
+        if let Some(p) = &self.project {
+            state.insert("last_project".into(), p.root.display().to_string().into());
+        }
+        let files: Vec<toml::Value> = self
+            .docs
+            .iter()
+            .filter_map(|d| d.doc.path.as_ref().map(|p| p.display().to_string().into()))
+            .collect();
+        state.insert("open_files".into(), toml::Value::Array(files));
+        if let Err(e) = self.store.save_state(&state) {
+            log::warn!("cannot save session: {e}");
+        }
+    }
+}
+
+impl eframe::App for PhorgeApp {
+    fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        self.poll_config(ctx);
+        self.poll_lsp();
+        self.poll_tasks();
+
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.allow_close
+            && self.docs.iter().any(|d| d.doc.is_dirty())
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.confirm_close = Some(CloseIntent::App);
+        }
+
+        self.handle_shortcuts(ctx);
+        if !self.palette.is_open() {
+            self.handle_completion_keys(ctx);
+        }
+
+        if self.settings.ui.show_menu_bar {
+            self.menu_bar(ctx);
+        }
+        if self.settings.ui.show_status_bar {
+            self.status_bar(ctx);
+        }
+        self.bottom_panel(ctx);
+        self.side_panels(ctx);
+        self.central(ctx);
+
+        self.show_completion_popup(ctx);
+        self.show_hover(ctx);
+        let outline: &[phorge_syntax::OutlineItem] =
+            self.docs.get(self.active).map_or(&[], |d| &d.outline);
+        let data = PaletteData {
+            files: self.project.as_ref().map_or(&[], |p| &p.tree.files),
+            root: self.project.as_ref().map(|p| p.root.as_path()),
+            outline,
+            keymap: &self.keymap,
+        };
+        if let Some(result) = self.palette.show(ctx, &data) {
+            match result {
+                PaletteResult::Command(id) => self.run_command(ctx, id),
+                PaletteResult::File(p) => self.open_file(&p),
+                PaletteResult::Symbol(b) => {
+                    self.active_doc().into_iter().for_each(|d| d.goto_byte(b))
+                }
+                PaletteResult::Line(l) => {
+                    self.active_doc().into_iter().for_each(|d| d.goto_line(l))
+                }
+            }
+        }
+        if self.settings_open {
+            let mut open = true;
+            let action = settings_ui::show(
+                ctx,
+                &mut open,
+                &mut self.settings,
+                &self.themes,
+                &self.config_errors,
+            );
+            self.settings_open = open;
+            match action {
+                SettingsAction::Changed => self.settings_changed(ctx),
+                SettingsAction::EditFile => self.run_command(ctx, "settings.edit_file"),
+                SettingsAction::OpenThemesFolder => self.run_command(ctx, "settings.open_themes"),
+                SettingsAction::None => {}
+            }
+        }
+        self.close_dialog(ctx);
+        self.rename_dialog(ctx);
+        self.replace_files_dialog(ctx);
+        self.sync_lsp();
+
+        // Background work (LSP, tasks) reports through channels: keep polling.
+        let busy = self.lsp.is_some()
+            || self.find.running
+            || self.pending_completion.is_some()
+            || self.pending_rename.is_some()
+            || self.references.running;
+        if busy || self.status.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(150));
+        }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.persist_session();
+    }
+}
+
+fn toggle(b: &mut bool) {
+    *b = !*b;
+}
+
+fn convert_lsp_diags(text: &str, diags: &[Diagnostic]) -> Vec<Diag> {
+    let idx = LineIndex::new(text);
+    diags
+        .iter()
+        .map(|d| Diag {
+            start: idx.lsp_to_byte(text, d.range.start.line, d.range.start.character),
+            end: idx.lsp_to_byte(text, d.range.end.line, d.range.end.character),
+            severity: match d.severity {
+                Some(DiagnosticSeverity::ERROR) | None => Severity::Error,
+                Some(DiagnosticSeverity::WARNING) => Severity::Warning,
+                _ => Severity::Info,
+            },
+            message: d.message.clone(),
+            source: "lsp",
+        })
+        .collect()
+}
+
+/// `canonicalize` on Windows yields `\\?\C:\…`; strip it for display and URIs.
+fn strip_unc(p: PathBuf) -> PathBuf {
+    let s = p.to_string_lossy();
+    s.strip_prefix(r"\\?\")
+        .map_or_else(|| p.clone(), PathBuf::from)
+}
+
+fn open_in_file_manager(dir: &Path) {
+    let cmd = if cfg!(windows) {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let _ = std::process::Command::new(cmd).arg(dir).spawn();
+}

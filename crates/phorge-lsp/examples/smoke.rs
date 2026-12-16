@@ -1,0 +1,89 @@
+//! Manual check against a real server:
+//! `cargo run -p phorge-lsp --example smoke -- <server-cmd> <project-dir> <file.php> <line> <col>`
+
+use std::time::{Duration, Instant};
+
+use phorge_lsp::{LspClient, LspEvent, uri};
+
+fn main() -> anyhow::Result<()> {
+    let a: Vec<String> = std::env::args().skip(1).collect();
+    let (cmd, root, file) = (
+        &a[0],
+        std::path::Path::new(&a[1]),
+        std::path::Path::new(&a[2]),
+    );
+    let (line, col): (u32, u32) = (a[3].parse()?, a[4].parse()?);
+    let (client, rx) = LspClient::spawn(cmd, &["--stdio".into()], root, None)?;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let text = std::fs::read_to_string(file)?;
+    let u = uri::from_path(file)?;
+    let mut stage = 0;
+    while Instant::now() < deadline {
+        let Ok(ev) = rx.recv_timeout(Duration::from_millis(500)) else {
+            continue;
+        };
+        match ev {
+            LspEvent::Ready { server_name } => {
+                println!("ready: {server_name}");
+                client.did_open(&u, &text, 1)?;
+                std::thread::sleep(Duration::from_secs(3)); // let it index
+                client.completion(&u, line, col)?;
+                client.definition(&u, line, col.saturating_sub(1))?;
+                client.hover(&u, line, col.saturating_sub(1))?;
+                client.rename(&u, line, col.saturating_sub(1), "welcome")?;
+                client.references(&u, line, col.saturating_sub(1))?;
+            }
+            LspEvent::Completion { items, .. } => {
+                println!(
+                    "completion: {:?}",
+                    items.iter().take(8).map(|i| &i.label).collect::<Vec<_>>()
+                );
+                stage += 1;
+            }
+            LspEvent::Definition { locations, .. } => {
+                println!(
+                    "definition: {:?}",
+                    locations
+                        .iter()
+                        .map(|l| (uri::to_path(&l.uri), l.range.start))
+                        .collect::<Vec<_>>()
+                );
+                stage += 1;
+            }
+            LspEvent::Hover { markdown, .. } => {
+                println!(
+                    "hover: {}",
+                    markdown.lines().take(3).collect::<Vec<_>>().join(" | ")
+                );
+                stage += 1;
+            }
+            LspEvent::References { locations, .. } => {
+                for l in &locations {
+                    println!(
+                        "reference: {}:{}",
+                        l.uri.as_str().rsplit('/').next().unwrap_or(""),
+                        l.range.start.line + 1
+                    );
+                }
+                stage += 1;
+            }
+            LspEvent::Rename { files, .. } => {
+                println!("rename: {} files", files.len());
+                for (u, edits) in &files {
+                    println!("rename: {} edits in {}", edits.len(), u.as_str());
+                }
+                stage += 1;
+            }
+            LspEvent::Diagnostics { diagnostics, .. } => {
+                println!("diagnostics: {}", diagnostics.len())
+            }
+            LspEvent::Exited(r) => anyhow::bail!("exited: {r}"),
+            LspEvent::Log(l) if l.contains("failed") => println!("log: {l}"),
+            LspEvent::Log(_) => {}
+        }
+        if stage == 5 {
+            return Ok(());
+        }
+    }
+    anyhow::bail!("timed out (stage {stage})")
+}

@@ -1,0 +1,14 @@
+//! User configuration: settings, themes and key bindings, all stored as
+//! human-editable TOML in the platform config directory and hot-reloaded.
+
+mod keymap;
+mod settings;
+mod store;
+mod theme;
+
+pub use keymap::{Keymap, Shortcut, default_keymap};
+pub use settings::{
+    EditorSettings, LspSettings, PanelSide, PhpSettings, ProjectSettings, Settings, UiSettings,
+};
+pub use store::{ConfigError, ConfigStore};
+pub use theme::{Color, Theme, UiColors, builtin_themes};

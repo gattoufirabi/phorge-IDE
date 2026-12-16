@@ -1,0 +1,33 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+//! Phorge: a customizable PHP IDE.
+//!
+//! Usage: `phorge [PROJECT_DIR | FILE]`
+
+mod app;
+mod commands;
+mod editor;
+mod find_bar;
+mod palette;
+mod panels;
+mod settings_ui;
+mod tasks;
+mod theme;
+
+fn main() -> eframe::Result {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    let initial = std::env::args_os().nth(1).map(std::path::PathBuf::from);
+
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Phorge")
+            .with_inner_size([1400.0, 900.0])
+            .with_min_inner_size([640.0, 400.0]),
+        persist_window: true,
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Phorge",
+        options,
+        Box::new(move |cc| Ok(Box::new(app::PhorgeApp::new(cc, initial)))),
+    )
+}

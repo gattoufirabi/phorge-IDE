@@ -1,0 +1,127 @@
+//! The Settings window: every option editable live, persisted to TOML.
+
+use egui::{ComboBox, Context, DragValue, Slider, Ui};
+use phorge_config::{PanelSide, Settings, Theme};
+
+pub enum SettingsAction {
+    None,
+    Changed,
+    EditFile,
+    OpenThemesFolder,
+}
+
+pub fn show(
+    ctx: &Context,
+    open: &mut bool,
+    s: &mut Settings,
+    themes: &[Theme],
+    errors: &[String],
+) -> SettingsAction {
+    let before = s.clone();
+    let mut action = SettingsAction::None;
+    egui::Window::new("Settings")
+        .open(open)
+        .default_width(460.0)
+        .collapsible(false)
+        .show(ctx, |ui| {
+            for e in errors {
+                ui.colored_label(ui.visuals().error_fg_color, e);
+            }
+            egui::ScrollArea::vertical().max_height(560.0).show(ui, |ui| {
+                section(ui, "Appearance", |ui| {
+                    ComboBox::from_label("Theme").selected_text(&s.theme).show_ui(ui, |ui| {
+                        for t in themes {
+                            ui.selectable_value(&mut s.theme, t.name.clone(), &t.name);
+                        }
+                    });
+                    ui.add(Slider::new(&mut s.ui.scale, 0.6..=2.5).text("Interface zoom"));
+                    ui.add(Slider::new(&mut s.ui.font_size, 9.0..=24.0).text("Interface font size"));
+                    ui.add(Slider::new(&mut s.ui.corner_radius, 0..=12).text("Corner radius"));
+                });
+                section(ui, "Editor", |ui| {
+                    ui.add(Slider::new(&mut s.editor.font_size, 8.0..=32.0).text("Font size"));
+                    ui.add(Slider::new(&mut s.editor.tab_size, 1..=8).text("Tab size"));
+                    ui.checkbox(&mut s.editor.insert_spaces, "Indent with spaces");
+                    ui.checkbox(&mut s.editor.line_numbers, "Line numbers");
+                    ui.checkbox(&mut s.editor.highlight_current_line, "Highlight current line");
+                    ui.checkbox(&mut s.editor.word_wrap, "Soft wrap");
+                    ui.checkbox(&mut s.editor.auto_close_brackets, "Auto-close brackets and quotes");
+                    ui.checkbox(&mut s.editor.trim_trailing_whitespace_on_save, "Trim trailing whitespace on save");
+                    ui.checkbox(&mut s.editor.ensure_final_newline_on_save, "Ensure final newline on save");
+                    ui.horizontal(|ui| {
+                        ui.label("Right margin guide (0 = off)");
+                        ui.add(DragValue::new(&mut s.editor.ruler_column).range(0..=400));
+                    });
+                });
+                section(ui, "Layout", |ui| {
+                    ui.checkbox(&mut s.ui.show_menu_bar, "Menu bar");
+                    ui.checkbox(&mut s.ui.show_status_bar, "Status bar");
+                    ui.checkbox(&mut s.ui.show_bottom_panel, "Bottom panel");
+                    side(ui, "Project panel", &mut s.ui.show_project_panel, &mut s.ui.project_panel_side);
+                    side(ui, "Structure panel", &mut s.ui.show_structure_panel, &mut s.ui.structure_panel_side);
+                    ui.checkbox(&mut s.ui.reopen_last_project, "Reopen last project on startup");
+                });
+                section(ui, "PHP", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("PHP executable");
+                        ui.text_edit_singleline(&mut s.php.executable);
+                    });
+                    ui.checkbox(&mut s.php.lint_on_save, "Lint with php -l on save");
+                });
+                section(ui, "Language server", |ui| {
+                    ui.checkbox(&mut s.lsp.enabled, "Enabled");
+                    ui.horizontal(|ui| {
+                        ui.label("Command");
+                        ui.text_edit_singleline(&mut s.lsp.command);
+                    });
+                    let mut args = s.lsp.args.join(" ");
+                    ui.horizontal(|ui| {
+                        ui.label("Arguments");
+                        if ui.text_edit_singleline(&mut args).changed() {
+                            s.lsp.args = args.split_whitespace().map(String::from).collect();
+                        }
+                    });
+                    ui.weak("e.g. `intelephense --stdio` or `phpactor language-server`. Restart the server to apply.");
+                });
+                section(ui, "Project", |ui| {
+                    let mut ex = s.project.excluded_dirs.join(", ");
+                    ui.label("Hidden directories (comma separated)");
+                    if ui.text_edit_singleline(&mut ex).changed() {
+                        s.project.excluded_dirs =
+                            ex.split(',').map(|x| x.trim().to_owned()).filter(|x| !x.is_empty()).collect();
+                    }
+                });
+            });
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.button("Edit settings.toml (keymap & more)").clicked() {
+                    action = SettingsAction::EditFile;
+                }
+                if ui.button("Open themes folder").clicked() {
+                    action = SettingsAction::OpenThemesFolder;
+                }
+                if ui.button("Reset to defaults").clicked() {
+                    *s = Settings::default();
+                }
+            });
+        });
+    if matches!(action, SettingsAction::None) && *s != before {
+        SettingsAction::Changed
+    } else {
+        action
+    }
+}
+
+fn section(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
+    egui::CollapsingHeader::new(title)
+        .default_open(true)
+        .show(ui, body);
+}
+
+fn side(ui: &mut Ui, label: &str, show: &mut bool, side: &mut PanelSide) {
+    ui.horizontal(|ui| {
+        ui.checkbox(show, label);
+        ui.selectable_value(side, PanelSide::Left, "Left");
+        ui.selectable_value(side, PanelSide::Right, "Right");
+    });
+}

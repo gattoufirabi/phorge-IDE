@@ -1,0 +1,177 @@
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+/// Every field has a default, so a user file only needs the keys it changes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Settings {
+    /// Name of the active theme (built-in or a file in `themes/`).
+    pub theme: String,
+    pub editor: EditorSettings,
+    pub ui: UiSettings,
+    pub php: PhpSettings,
+    pub lsp: LspSettings,
+    pub project: ProjectSettings,
+    /// Overrides of the default key bindings: command id -> shortcut,
+    /// e.g. `"palette.open" = "Ctrl+Shift+A"`. An empty string unbinds.
+    pub keymap: BTreeMap<String, String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: "Phorge Dark".into(),
+            editor: EditorSettings::default(),
+            ui: UiSettings::default(),
+            php: PhpSettings::default(),
+            lsp: LspSettings::default(),
+            project: ProjectSettings::default(),
+            keymap: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EditorSettings {
+    pub font_size: f32,
+    pub tab_size: usize,
+    pub insert_spaces: bool,
+    pub line_numbers: bool,
+    pub highlight_current_line: bool,
+    pub word_wrap: bool,
+    pub auto_close_brackets: bool,
+    pub trim_trailing_whitespace_on_save: bool,
+    pub ensure_final_newline_on_save: bool,
+    /// Column at which to draw a vertical guide (0 = off). PSR-12 suggests 120.
+    pub ruler_column: usize,
+}
+
+impl Default for EditorSettings {
+    fn default() -> Self {
+        Self {
+            font_size: 14.0,
+            tab_size: 4,
+            insert_spaces: true,
+            line_numbers: true,
+            highlight_current_line: true,
+            word_wrap: false,
+            auto_close_brackets: true,
+            trim_trailing_whitespace_on_save: true,
+            ensure_final_newline_on_save: true,
+            ruler_column: 120,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PanelSide {
+    Left,
+    Right,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UiSettings {
+    /// Global zoom factor of the whole interface.
+    pub scale: f32,
+    pub font_size: f32,
+    pub show_project_panel: bool,
+    pub project_panel_side: PanelSide,
+    pub project_panel_width: f32,
+    pub show_structure_panel: bool,
+    pub structure_panel_side: PanelSide,
+    pub structure_panel_width: f32,
+    pub show_bottom_panel: bool,
+    pub bottom_panel_height: f32,
+    pub show_status_bar: bool,
+    pub show_menu_bar: bool,
+    /// Corner radius of widgets, in points (0 = square, flat look).
+    pub corner_radius: u8,
+    /// Restore the previously opened project at startup.
+    pub reopen_last_project: bool,
+}
+
+impl Default for UiSettings {
+    fn default() -> Self {
+        Self {
+            scale: 1.0,
+            font_size: 13.0,
+            show_project_panel: true,
+            project_panel_side: PanelSide::Left,
+            project_panel_width: 260.0,
+            show_structure_panel: true,
+            structure_panel_side: PanelSide::Right,
+            structure_panel_width: 220.0,
+            show_bottom_panel: true,
+            bottom_panel_height: 180.0,
+            show_status_bar: true,
+            show_menu_bar: true,
+            corner_radius: 4,
+            reopen_last_project: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PhpSettings {
+    /// PHP CLI used to run scripts and lint (`php -l`).
+    pub executable: String,
+    pub lint_on_save: bool,
+}
+
+impl Default for PhpSettings {
+    fn default() -> Self {
+        Self {
+            executable: "php".into(),
+            lint_on_save: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LspSettings {
+    pub enabled: bool,
+    /// Any PHP language server speaking LSP over stdio:
+    /// `intelephense --stdio`, `phpactor language-server`, ...
+    pub command: String,
+    pub args: Vec<String>,
+    /// Passed verbatim as `initializationOptions` (e.g. licence key, storage path).
+    pub initialization_options: Option<toml::Table>,
+}
+
+impl Default for LspSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            command: "intelephense".into(),
+            args: vec!["--stdio".into()],
+            initialization_options: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProjectSettings {
+    /// Directory names hidden from the project tree (search still honours .gitignore).
+    pub excluded_dirs: Vec<String>,
+    pub max_files: usize,
+    pub search_extensions: Vec<String>,
+}
+
+impl Default for ProjectSettings {
+    fn default() -> Self {
+        Self {
+            excluded_dirs: ["vendor", "node_modules", ".idea", ".phpunit.cache", "var"]
+                .map(String::from)
+                .to_vec(),
+            max_files: 50_000,
+            search_extensions: Vec::new(),
+        }
+    }
+}

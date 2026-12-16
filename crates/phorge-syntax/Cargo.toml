@@ -1,0 +1,13 @@
+[package]
+name = "phorge-syntax"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+tree-sitter = "0.26.13"
+tree-sitter-php = "0.25.2"
+
+[lints]
+workspace = true
