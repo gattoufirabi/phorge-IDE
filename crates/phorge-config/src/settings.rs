@@ -15,6 +15,7 @@ pub struct Settings {
     pub project: ProjectSettings,
     pub terminal: TerminalSettings,
     pub debug: DebugSettings,
+    pub run: RunSettings,
     /// Overrides of the default key bindings: command id -> shortcut,
     /// e.g. `"palette.open" = "Ctrl+Shift+A"`. An empty string unbinds.
     pub keymap: BTreeMap<String, String>,
@@ -31,6 +32,7 @@ impl Default for Settings {
             project: ProjectSettings::default(),
             terminal: TerminalSettings::default(),
             debug: DebugSettings::default(),
+            run: RunSettings::default(),
             keymap: BTreeMap::new(),
         }
     }
@@ -154,6 +156,47 @@ impl Default for DebugSettings {
         Self {
             port: 9003,
             path_mappings: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RunSettings {
+    /// Named ways to run something (Run menu, palette, Shift+F10 reruns
+    /// the last one).
+    pub configurations: Vec<RunConfiguration>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RunConfiguration {
+    pub name: String,
+    /// "script" (a PHP file), "tests" (the project's test runner) or
+    /// "command" (a shell command line).
+    pub kind: String,
+    /// Script path, or the command line (relative paths: project root).
+    pub target: String,
+    /// Arguments: after the script, or for the test runner.
+    pub args: String,
+    /// `KEY=value` entries added to the environment.
+    pub env: Vec<String>,
+    /// PHP interpreter for this configuration (empty: `[php] executable`).
+    pub php: String,
+    /// Working directory relative to the project (empty: the root).
+    pub cwd: String,
+}
+
+impl Default for RunConfiguration {
+    fn default() -> Self {
+        Self {
+            name: "New configuration".into(),
+            kind: "script".into(),
+            target: String::new(),
+            args: String::new(),
+            env: Vec::new(),
+            php: String::new(),
+            cwd: String::new(),
         }
     }
 }

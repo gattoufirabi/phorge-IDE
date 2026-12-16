@@ -18,6 +18,7 @@ mod framework_ui;
 mod intel;
 mod lsp_actions;
 mod plugins;
+mod runconfig;
 mod templates;
 pub use plugins::PluginDone;
 mod refactor;
@@ -126,6 +127,7 @@ pub struct PhorgeApp {
     framework: framework_ui::FrameworkState,
     templates: Vec<phorge_config::Template>,
     conflicts: Option<conflicts::ConflictCache>,
+    last_run_config: Option<usize>,
     analysis_running: bool,
     /// Gutter change marks of the active document: (doc, version, base length, marks).
     git_marks: Option<(
@@ -212,6 +214,7 @@ impl PhorgeApp {
             framework: framework_ui::FrameworkState::default(),
             templates: phorge_config::builtin_templates(),
             conflicts: None,
+            last_run_config: None,
             analysis_running: false,
             git_marks: None,
             composer_scripts: None,
@@ -1069,10 +1072,13 @@ impl PhorgeApp {
         self.bottom_tab = BottomTab::Run;
         tasks::run_php(
             self.tasks_tx.clone(),
-            self.settings.php.executable.clone(),
-            args,
-            path,
-            cwd,
+            tasks::PhpRun {
+                php: self.settings.php.executable.clone(),
+                php_args: args,
+                file: path,
+                cwd,
+                ..Default::default()
+            },
         );
     }
 
@@ -1114,6 +1120,15 @@ impl PhorgeApp {
     }
 
     fn run_tests(&mut self, ctx: &Context, scope: TestScope) {
+        self.run_tests_with(ctx, scope, crate::testing::TestOptions::default());
+    }
+
+    fn run_tests_with(
+        &mut self,
+        ctx: &Context,
+        scope: TestScope,
+        opts: crate::testing::TestOptions,
+    ) {
         let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
             return self.notify("Open a project to run its tests".into());
         };
@@ -1128,7 +1143,13 @@ impl PhorgeApp {
         self.tests.last_scope = Some(scope.clone());
         self.settings.ui.show_bottom_panel = true;
         self.bottom_tab = BottomTab::Tests;
-        crate::testing::run_tests(&self.tasks_tx, root, &self.settings.php.executable, scope);
+        crate::testing::run_tests(
+            &self.tasks_tx,
+            root,
+            &self.settings.php.executable,
+            scope,
+            opts,
+        );
     }
 
     fn test_scope_at_cursor(&self) -> Option<TestScope> {
@@ -1288,6 +1309,9 @@ impl PhorgeApp {
     }
 
     fn run_command(&mut self, ctx: &Context, id: &str) {
+        if let Some(i) = id.strip_prefix("runconfig.").and_then(|i| i.parse().ok()) {
+            return self.run_configuration(ctx, i);
+        }
         if id.starts_with("plugin.") {
             return self.run_plugin(ctx, id);
         }
@@ -1444,6 +1468,21 @@ impl PhorgeApp {
             "view.composer" => self.show_tab(BottomTab::Composer),
             "view.framework" => self.show_tab(BottomTab::Framework),
             "test.run_all" => self.run_tests(ctx, TestScope::All),
+            "test.run_with_coverage" => self.run_tests_with(
+                ctx,
+                TestScope::All,
+                crate::testing::TestOptions {
+                    coverage: true,
+                    ..Default::default()
+                },
+            ),
+            "view.coverage" => {
+                self.tests.show_coverage = !self.tests.show_coverage;
+                if self.tests.coverage.is_none() {
+                    self.notify("No coverage yet: Run > Run Tests with Coverage".into());
+                }
+            }
+            "run.last_configuration" => self.run_last_configuration(ctx),
             "test.run_file" => {
                 if let Some(p) = self.docs.get(self.active).and_then(|d| d.doc.path.clone()) {
                     self.run_tests(ctx, TestScope::File(p));
@@ -1599,7 +1638,11 @@ impl PhorgeApp {
                     self.tests.runner = runner;
                 }
                 TaskEvent::TestOutput(l) => self.tests.output.push(l),
-                TaskEvent::TestsFinished { status, results } => self.tests.finish(status, results),
+                TaskEvent::TestsFinished {
+                    status,
+                    results,
+                    coverage,
+                } => self.tests.finish(status, results, coverage),
                 TaskEvent::RunFinished(l) => self.run_output.push(l),
                 TaskEvent::Lint {
                     path,
@@ -1684,6 +1727,7 @@ impl PhorgeApp {
     fn menu_bar(&mut self, ctx: &Context) {
         let mut cmd: Option<&'static str> = None;
         let mut plugin_cmd: Option<String> = None;
+        let mut run_config: Option<String> = None;
         egui::TopBottomPanel::top("menu").show(ctx, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 let mut item = |ui: &mut egui::Ui, id: &'static str| {
@@ -1800,6 +1844,9 @@ impl PhorgeApp {
                         "debug.file",
                         "test.run_all",
                         "test.run_file",
+                        "test.run_with_coverage",
+                        "view.coverage",
+                        "run.last_configuration",
                         "test.run_at_cursor",
                         "test.rerun_failed",
                         "composer.install",
@@ -1819,6 +1866,16 @@ impl PhorgeApp {
                         "lsp.restart",
                     ] {
                         item(ui, id);
+                    }
+                    let configs = self.run_config_commands();
+                    if !configs.is_empty() {
+                        ui.separator();
+                        for (id, label) in configs {
+                            if ui.button(label).clicked() {
+                                run_config = Some(id);
+                                ui.close();
+                            }
+                        }
                     }
                 });
                 ui.menu_button("Plugins", |ui| {
@@ -1861,6 +1918,9 @@ impl PhorgeApp {
         });
         if let Some(id) = cmd {
             self.run_command(ctx, id);
+        }
+        if let Some(id) = run_config {
+            self.run_command(ctx, &id);
         }
         if let Some(id) = plugin_cmd {
             self.run_command(ctx, &id);
@@ -2106,6 +2166,7 @@ impl PhorgeApp {
         match test_request {
             Some(TestAction::Run(scope)) => self.run_tests(ctx, scope),
             Some(TestAction::RerunFailed) => self.run_command(ctx, "test.rerun_failed"),
+            Some(TestAction::Coverage) => self.run_command(ctx, "test.run_with_coverage"),
             Some(TestAction::Goto(path, line)) => self.goto(&path, line.saturating_sub(1)),
             None => {}
         }
@@ -2231,6 +2292,10 @@ impl PhorgeApp {
                     .filter(|_| self.settings.editor.inlay_hints)
                     .map(|(_, h)| h.as_slice()),
                 is_template: Some(&is_template),
+                coverage: path
+                    .as_ref()
+                    .filter(|_| self.tests.show_coverage)
+                    .and_then(|p| self.tests.coverage.as_ref()?.files.get(p)),
                 line_backgrounds: self
                     .conflicts
                     .as_ref()
@@ -2420,7 +2485,8 @@ impl eframe::App for PhorgeApp {
         self.show_hover(ctx);
         let outline: &[phorge_syntax::OutlineItem] =
             self.docs.get(self.active).map_or(&[], |d| &d.outline);
-        let plugin_commands = self.plugin_commands();
+        let mut plugin_commands = self.plugin_commands();
+        plugin_commands.extend(self.run_config_commands());
         let current = self.docs.get(self.active).and_then(|d| d.doc.path.clone());
         let recent: Vec<PathBuf> = self
             .recent
@@ -2518,7 +2584,7 @@ fn convert_lsp_diags(text: &str, diags: &[Diagnostic]) -> Vec<Diag> {
 }
 
 /// `canonicalize` on Windows yields `\\?\C:\…`; strip it for display and URIs.
-fn strip_unc(p: PathBuf) -> PathBuf {
+pub(crate) fn strip_unc(p: PathBuf) -> PathBuf {
     let s = p.to_string_lossy();
     s.strip_prefix(r"\\?\")
         .map_or_else(|| p.clone(), PathBuf::from)

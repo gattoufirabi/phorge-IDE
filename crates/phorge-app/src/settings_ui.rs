@@ -109,6 +109,67 @@ pub fn show(
                         s.debug.path_mappings.push(phorge_config::PathMapping::default());
                     }
                 });
+                section(ui, "Run configurations", |ui| {
+                    let mut remove = None;
+                    for (i, c) in s.run.configurations.iter_mut().enumerate() {
+                        egui::Frame::group(ui.style()).show(ui, |ui| {
+                            egui::Grid::new(("runcfg", i)).num_columns(2).show(ui, |ui| {
+                                ui.label("Name");
+                                ui.horizontal(|ui| {
+                                    ui.text_edit_singleline(&mut c.name);
+                                    if ui.small_button("✖").on_hover_text("Remove").clicked() {
+                                        remove = Some(i);
+                                    }
+                                });
+                                ui.end_row();
+                                ui.label("Kind");
+                                ui.horizontal(|ui| {
+                                    for k in ["script", "tests", "command"] {
+                                        ui.selectable_value(&mut c.kind, k.to_owned(), k);
+                                    }
+                                });
+                                ui.end_row();
+                                if c.kind != "tests" {
+                                    ui.label(if c.kind == "command" { "Command" } else { "Script" });
+                                    ui.add(egui::TextEdit::singleline(&mut c.target).hint_text(if c.kind == "command" {
+                                        "php artisan queue:work"
+                                    } else {
+                                        "bin/seed.php"
+                                    }));
+                                    ui.end_row();
+                                }
+                                ui.label("Arguments");
+                                ui.add(egui::TextEdit::singleline(&mut c.args).hint_text(if c.kind == "tests" {
+                                    "--testsuite unit"
+                                } else {
+                                    ""
+                                }));
+                                ui.end_row();
+                                ui.label("Environment");
+                                let mut env = c.env.join("; ");
+                                if ui.add(egui::TextEdit::singleline(&mut env).hint_text("APP_ENV=testing; DEBUG=1")).changed() {
+                                    c.env = env.split(';').map(|e| e.trim().to_owned()).filter(|e| !e.is_empty()).collect();
+                                }
+                                ui.end_row();
+                                if c.kind != "command" {
+                                    ui.label("PHP");
+                                    ui.add(egui::TextEdit::singleline(&mut c.php).hint_text("default interpreter"));
+                                    ui.end_row();
+                                }
+                                ui.label("Working dir");
+                                ui.add(egui::TextEdit::singleline(&mut c.cwd).hint_text("project root"));
+                                ui.end_row();
+                            });
+                        });
+                    }
+                    if let Some(i) = remove {
+                        s.run.configurations.remove(i);
+                    }
+                    if ui.small_button("+ Add configuration").clicked() {
+                        s.run.configurations.push(phorge_config::RunConfiguration::default());
+                    }
+                    ui.weak("Run them from the Run menu or the palette; Shift+F10 reruns the last one.");
+                });
                 section(ui, "Language server", |ui| {
                     ui.checkbox(&mut s.lsp.enabled, "Enabled");
                     ui.horizontal(|ui| {

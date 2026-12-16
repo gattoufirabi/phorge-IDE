@@ -34,6 +34,8 @@ pub struct TestCase {
 #[derive(Debug, Clone)]
 pub enum TestScope {
     All,
+    /// Extra runner arguments (from a run configuration).
+    Args(Vec<String>),
     File(PathBuf),
     Filter {
         file: Option<PathBuf>,
@@ -52,10 +54,63 @@ pub struct TestState {
     pub show_output: bool,
     pub selected: Option<usize>,
     pub last_scope: Option<TestScope>,
+    pub coverage: Option<Coverage>,
+    /// Show coverage in the editor gutter.
+    pub show_coverage: bool,
+}
+
+/// How to run the tests beyond their scope.
+#[derive(Debug, Clone, Default)]
+pub struct TestOptions {
+    pub coverage: bool,
+    pub env: Vec<(String, String)>,
+    /// Interpreter override.
+    pub php: Option<String>,
+}
+
+/// Line coverage from a Clover report: file -> 1-based line -> hits.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Coverage {
+    pub files: std::collections::BTreeMap<PathBuf, std::collections::BTreeMap<usize, u32>>,
+}
+
+impl Coverage {
+    /// (covered, total) executable lines of a file.
+    pub fn summary(lines: &std::collections::BTreeMap<usize, u32>) -> (usize, usize) {
+        (lines.values().filter(|c| **c > 0).count(), lines.len())
+    }
+}
+
+/// Parses `--coverage-clover` output; paths are canonicalised.
+pub fn parse_clover(xml: &str) -> Option<Coverage> {
+    let doc = roxmltree::Document::parse(xml).ok()?;
+    let mut cov = Coverage::default();
+    for f in doc.descendants().filter(|n| n.has_tag_name("file")) {
+        let Some(name) = f.attribute("name") else {
+            continue;
+        };
+        let path = std::fs::canonicalize(name)
+            .map(crate::app::strip_unc)
+            .unwrap_or_else(|_| PathBuf::from(name));
+        let lines = cov.files.entry(path).or_default();
+        for l in f
+            .children()
+            .filter(|n| n.has_tag_name("line") && n.attribute("type") == Some("stmt"))
+        {
+            if let (Some(num), Some(count)) = (
+                l.attribute("num").and_then(|n| n.parse().ok()),
+                l.attribute("count").and_then(|c| c.parse().ok()),
+            ) {
+                lines.insert(num, count);
+            }
+        }
+    }
+    Some(cov)
 }
 
 pub enum TestAction {
     Run(TestScope),
+    Coverage,
     RerunFailed,
     Goto(PathBuf, usize),
 }
@@ -76,16 +131,32 @@ pub fn detect_runner(root: &Path, php: &str) -> (String, Vec<String>, &'static s
     ("phpunit".to_owned(), Vec::new(), "PHPUnit")
 }
 
-pub fn run_tests(tx: &Sender<TaskEvent>, root: PathBuf, php: &str, scope: TestScope) {
+pub fn run_tests(
+    tx: &Sender<TaskEvent>,
+    root: PathBuf,
+    php: &str,
+    scope: TestScope,
+    opts: TestOptions,
+) {
+    let php = opts.php.as_deref().filter(|p| !p.is_empty()).unwrap_or(php);
     let (program, mut args, label) = detect_runner(&root, php);
     let report = std::env::temp_dir().join(format!("phorge-junit-{}.xml", std::process::id()));
+    let clover = std::env::temp_dir().join(format!("phorge-clover-{}.xml", std::process::id()));
     let _ = std::fs::remove_file(&report);
+    let _ = std::fs::remove_file(&clover);
     args.extend([
         "--colors=never".to_owned(),
         format!("--log-junit={}", report.display()),
     ]);
+    let mut env = opts.env.clone();
+    if opts.coverage {
+        args.push(format!("--coverage-clover={}", clover.display()));
+        // Xdebug needs coverage mode; PCOV ignores this.
+        env.push(("XDEBUG_MODE".into(), "coverage".into()));
+    }
     match &scope {
         TestScope::All => {}
+        TestScope::Args(a) => args.extend(a.iter().cloned()),
         TestScope::File(f) => args.push(f.display().to_string()),
         TestScope::Filter { file, pattern } => {
             args.push(format!("--filter={pattern}"));
@@ -102,7 +173,7 @@ pub fn run_tests(tx: &Sender<TaskEvent>, root: PathBuf, php: &str, scope: TestSc
     let _ = tx.send(TaskEvent::TestsStarted(label.to_owned()));
     thread::spawn(move || {
         let mut cmd = Command::new(&program);
-        cmd.args(&args).current_dir(&root);
+        cmd.args(&args).envs(env).current_dir(&root);
         let out = tx.clone();
         let status = stream_lines(cmd, move |l| {
             let _ = out.send(TaskEvent::TestOutput(l));
@@ -111,7 +182,18 @@ pub fn run_tests(tx: &Sender<TaskEvent>, root: PathBuf, php: &str, scope: TestSc
             .ok()
             .map(|x| parse_junit(&x, &root));
         let _ = std::fs::remove_file(&report);
-        let _ = tx.send(TaskEvent::TestsFinished { status, results });
+        let coverage = opts.coverage.then(|| {
+            let xml = std::fs::read_to_string(&clover).map_err(|_| {
+                "no coverage report: is Xdebug or PCOV installed? (php -m)".to_owned()
+            })?;
+            let _ = std::fs::remove_file(&clover);
+            parse_clover(&xml).ok_or_else(|| "unreadable coverage report".to_owned())
+        });
+        let _ = tx.send(TaskEvent::TestsFinished {
+            status,
+            results,
+            coverage,
+        });
     });
 }
 
@@ -208,8 +290,21 @@ fn regex_escape(s: &str) -> String {
 }
 
 impl TestState {
-    pub fn finish(&mut self, status: String, results: Option<Vec<TestCase>>) {
+    pub fn finish(
+        &mut self,
+        status: String,
+        results: Option<Vec<TestCase>>,
+        coverage: Option<Result<Coverage, String>>,
+    ) {
         self.running = false;
+        match coverage {
+            Some(Ok(c)) => {
+                self.coverage = Some(c);
+                self.show_coverage = true;
+            }
+            Some(Err(e)) => self.output.push(format!("Coverage: {e}")),
+            None => {}
+        }
         self.selected = None;
         match results {
             Some(r) => {
@@ -282,6 +377,16 @@ impl TestState {
             {
                 action = Some(TestAction::RerunFailed);
             }
+            if ui
+                .add_enabled(idle, egui::Button::new("▶ With coverage"))
+                .on_hover_text("All tests with line coverage (needs Xdebug or PCOV)")
+                .clicked()
+            {
+                action = Some(TestAction::Coverage);
+            }
+            if self.coverage.is_some() {
+                ui.checkbox(&mut self.show_coverage, "Coverage in gutter");
+            }
             ui.separator();
             ui.checkbox(&mut self.show_passed, "Show passed");
             ui.checkbox(&mut self.show_output, "Output");
@@ -337,6 +442,45 @@ impl TestState {
                     }
                 });
             let ui = &mut cols[1];
+            if self.selected.is_none()
+                && let Some(cov) = &self.coverage
+            {
+                let (c, t) = cov
+                    .files
+                    .values()
+                    .map(Coverage::summary)
+                    .fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+                ui.label(RichText::new(format!("Line coverage: {}", percent(c, t))).strong());
+                ScrollArea::vertical().id_salt("coverage").show(ui, |ui| {
+                    let mut files: Vec<_> = cov
+                        .files
+                        .iter()
+                        .map(|(p, l)| (p, Coverage::summary(l)))
+                        .collect();
+                    files.sort_by(|a, b| (a.1.0 * b.1.1).cmp(&(b.1.0 * a.1.1)));
+                    for (p, (c, t)) in files {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(percent(c, t)).monospace());
+                            if ui
+                                .link(p.file_name().map_or_else(
+                                    || p.display().to_string(),
+                                    |n| n.to_string_lossy().into_owned(),
+                                ))
+                                .on_hover_text(p.display().to_string())
+                                .clicked()
+                            {
+                                action = Some(TestAction::Goto(
+                                    p.clone(),
+                                    cov.files[p]
+                                        .iter()
+                                        .find(|(_, n)| **n == 0)
+                                        .map_or(1, |(l, _)| *l),
+                                ));
+                            }
+                        });
+                    }
+                });
+            }
             if let Some(t) = self.selected.and_then(|i| self.results.get(i)) {
                 ui.label(RichText::new(format!("{}::{}", t.class, t.name)).strong());
                 if let (Some(f), Some(l)) = (&t.file, t.line)
@@ -357,6 +501,14 @@ impl TestState {
             }
         });
         action
+    }
+}
+
+fn percent(covered: usize, total: usize) -> String {
+    if total == 0 {
+        "  n/a".into()
+    } else {
+        format!("{:>5.1}%", covered as f64 * 100.0 / total as f64)
     }
 }
 
@@ -455,20 +607,33 @@ mod tests {
 $log = null;
 foreach ($argv as $a) { if (str_starts_with($a, '--log-junit=')) { $log = substr($a, 12); } }
 echo "fake phpunit\n";
+foreach ($argv as $a) { if (str_starts_with($a, '--coverage-clover=')) { file_put_contents(substr($a, 18), '<coverage><project><file name="' . __FILE__ . '"><line num="2" type="stmt" count="1"/><line num="3" type="stmt" count="0"/><line num="4" type="method" count="1"/></file></project></coverage>'); } }
+echo getenv('XDEBUG_MODE'), "\n";
 file_put_contents($log, '<testsuites><testsuite name="s"><testcase name="testOk" class="T" file="/t/T.php" line="3" time="0.1"/><testcase name="testBad" class="T" file="/t/T.php" line="7" time="0.1"><failure>boom</failure></testcase></testsuite></testsuites>');
 exit(1);
 "#;
         std::fs::write(root.join("vendor/bin/phpunit"), script).unwrap();
         let (tx, rx) = crossbeam_channel::unbounded();
-        run_tests(&tx, root.clone(), "php", TestScope::All);
+        run_tests(
+            &tx,
+            root.clone(),
+            "php",
+            TestScope::All,
+            TestOptions {
+                coverage: true,
+                ..Default::default()
+            },
+        );
         let mut output = Vec::new();
-        let results = loop {
+        let (results, coverage) = loop {
             match rx
                 .recv_timeout(std::time::Duration::from_secs(20))
                 .expect("finished")
             {
                 TaskEvent::TestOutput(l) => output.push(l),
-                TaskEvent::TestsFinished { results, .. } => break results,
+                TaskEvent::TestsFinished {
+                    results, coverage, ..
+                } => break (results, coverage),
                 _ => {}
             }
         };
@@ -478,6 +643,10 @@ exit(1);
         assert_eq!(results.len(), 2);
         assert_eq!(results[1].status, TestStatus::Failed);
         assert_eq!(results[1].message, "boom");
+        assert!(output.iter().any(|l| l == "coverage"), "{output:?}");
+        let cov = coverage.expect("asked").expect("report");
+        let lines = cov.files.values().next().expect("one file");
+        assert_eq!(Coverage::summary(lines), (1, 2));
     }
 
     #[test]

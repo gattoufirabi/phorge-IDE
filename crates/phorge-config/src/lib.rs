@@ -15,7 +15,7 @@ pub use plugins::{
 };
 pub use settings::{
     DebugSettings, EditorSettings, LspSettings, PanelSide, PathMapping, PhpSettings,
-    ProjectSettings, Settings, TerminalSettings, UiSettings,
+    ProjectSettings, RunConfiguration, RunSettings, Settings, TerminalSettings, UiSettings,
 };
 pub use store::{ConfigError, ConfigStore};
 pub use templates::{Template, builtin_templates, load_templates};

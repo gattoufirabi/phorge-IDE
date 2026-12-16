@@ -282,21 +282,7 @@ impl PhorgeApp {
 }
 
 /// Runs a command line through the platform shell.
-fn shell(line: &str) -> Command {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        let mut c = Command::new("cmd");
-        c.raw_arg(format!("/D /S /C \"{line}\""));
-        c
-    }
-    #[cfg(not(windows))]
-    {
-        let mut c = Command::new("sh");
-        c.arg("-c").arg(line);
-        c
-    }
-}
+use crate::tasks::shell;
 
 /// Quotes a value for the platform shell.
 fn quote(s: &str) -> String {

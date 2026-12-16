@@ -35,6 +35,7 @@ pub enum TaskEvent {
     TestsFinished {
         status: String,
         results: Option<Vec<crate::testing::TestCase>>,
+        coverage: Option<Result<crate::testing::Coverage, String>>,
     },
     Git(crate::git::GitResult),
     RunFinished(String),
@@ -168,16 +169,43 @@ pub fn stream_lines(
         .map_or_else(|e| e.to_string(), |s| s.to_string())
 }
 
-pub fn run_php(tx: Sender<TaskEvent>, php: String, args: Vec<String>, file: PathBuf, cwd: PathBuf) {
+/// How to run a PHP script.
+#[derive(Debug, Clone, Default)]
+pub struct PhpRun {
+    pub php: String,
+    /// Interpreter options (before the script), e.g. `-dxdebug.mode=debug`.
+    pub php_args: Vec<String>,
+    pub file: PathBuf,
+    /// Arguments passed to the script.
+    pub script_args: Vec<String>,
+    pub cwd: PathBuf,
+    pub env: Vec<(String, String)>,
+}
+
+pub fn run_php(tx: Sender<TaskEvent>, run: PhpRun) {
+    let PhpRun {
+        php,
+        php_args: args,
+        file,
+        script_args,
+        cwd,
+        env,
+    } = run;
     thread::spawn(move || {
         let shown = args.iter().map(|a| format!("{a} ")).collect::<String>();
         let _ = tx.send(TaskEvent::RunOutput(format!(
-            "$ {php} {shown}{}",
-            file.display()
+            "$ {php} {shown}{}{}",
+            file.display(),
+            script_args
+                .iter()
+                .map(|a| format!(" {a}"))
+                .collect::<String>()
         )));
         let mut cmd = Command::new(&php);
         cmd.args(&args)
             .arg(&file)
+            .args(&script_args)
+            .envs(env)
             .current_dir(cwd)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -272,6 +300,81 @@ mod tests {
                 2,
                 "Parse error:  syntax error, unexpected token \";\"".to_owned()
             )]
+        );
+    }
+}
+
+/// Runs a shell command line (`cmd /C` on Windows, `sh -c` elsewhere).
+pub fn shell(line: &str) -> Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut c = Command::new("cmd");
+        c.raw_arg(format!("/D /S /C \"{line}\""));
+        c
+    }
+    #[cfg(not(windows))]
+    {
+        let mut c = Command::new("sh");
+        c.arg("-c").arg(line);
+        c
+    }
+}
+
+/// Splits an argument string, honouring single and double quotes.
+pub fn split_args(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut has = false;
+    for c in s.chars() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), c) => cur.push(c),
+            (None, '"' | '\'') => {
+                quote = Some(c);
+                has = true;
+            }
+            (None, c) if c.is_whitespace() => {
+                if has || !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                    has = false;
+                }
+            }
+            (None, c) => cur.push(c),
+        }
+    }
+    if has || !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// `KEY=value` entries -> pairs (entries without `=` are ignored).
+pub fn parse_env(entries: &[String]) -> Vec<(String, String)> {
+    entries
+        .iter()
+        .filter_map(|e| {
+            e.split_once('=')
+                .map(|(k, v)| (k.trim().to_owned(), v.to_owned()))
+        })
+        .filter(|(k, _)| !k.is_empty())
+        .collect()
+}
+
+#[cfg(test)]
+mod arg_tests {
+    use super::*;
+
+    #[test]
+    fn splits_quoted_args_and_env() {
+        assert_eq!(
+            split_args(r#"--a "b c" 'd' "" e"#),
+            vec!["--a", "b c", "d", "", "e"]
+        );
+        assert_eq!(
+            parse_env(&["A=1".into(), "bad".into(), "B=x=y".into()]),
+            vec![("A".into(), "1".into()), ("B".into(), "x=y".into())]
         );
     }
 }

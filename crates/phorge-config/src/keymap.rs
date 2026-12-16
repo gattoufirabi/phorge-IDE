@@ -137,6 +137,7 @@ pub fn default_keymap() -> &'static [(&'static str, &'static str)] {
         ("editor.select_next_occurrence", "Alt+J"),
         ("editor.select_all_occurrences", "Ctrl+Alt+Shift+J"),
         ("php.run", "Ctrl+Shift+F10"),
+        ("run.last_configuration", "Shift+F10"),
         ("debug.file", "Shift+F9"),
         ("debug.resume", "F9"),
         ("debug.step_over", "F8"),

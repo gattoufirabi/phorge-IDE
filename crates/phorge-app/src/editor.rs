@@ -71,6 +71,8 @@ pub struct EditorStyle<'a> {
     pub blame: Option<&'a [String]>,
     /// Inlay hints for the current text: (byte, label), sorted.
     pub inlay_hints: Option<&'a [(usize, String)]>,
+    /// Test coverage of this file: 1-based line -> hits.
+    pub coverage: Option<&'a std::collections::BTreeMap<usize, u32>>,
     /// Background tint per 0-based line (merge conflicts).
     pub line_backgrounds: Option<&'a std::collections::HashMap<usize, Color32>>,
     /// Whether a word is a live template abbreviation here (Tab expands it).
@@ -2103,6 +2105,18 @@ impl OpenDoc {
                             Color32::WHITE,
                         );
                     }
+                }
+                if let Some(hits) = style.coverage.and_then(|c| c.get(&(line + 1))) {
+                    let color = if *hits > 0 {
+                        Color32::from_rgb(0x4c, 0xa0, 0x5c)
+                    } else {
+                        Color32::from_rgb(0xc8, 0x4c, 0x4c)
+                    };
+                    painter.rect_filled(
+                        Rect::from_x_y_ranges(gx + 1.0..=gx + 4.0, y..=y + row_h),
+                        0.0,
+                        color,
+                    );
                 }
                 if let Some(kind) = style.git_marks.and_then(|m| m.get(&(line + 1))) {
                     let color = match kind {
