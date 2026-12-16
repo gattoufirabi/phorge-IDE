@@ -34,6 +34,13 @@ impl GitFile {
     pub fn unstaged(&self) -> bool {
         self.worktree != ' '
     }
+
+    /// Unmerged: a merge or rebase left conflicts in this file.
+    pub fn conflicted(&self) -> bool {
+        self.index == 'U'
+            || self.worktree == 'U'
+            || matches!((self.index, self.worktree), ('A', 'A') | ('D', 'D'))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,6 +111,11 @@ pub struct GitState {
     pub log: Vec<Commit>,
     pub shown: Option<(String, String)>,
     pub new_branch: String,
+    /// Diff layout, and a hunk waiting for "confirm revert".
+    pub side_by_side: bool,
+    pub confirm_revert: Option<usize>,
+    /// Re-request the shown diff (after a hunk was applied).
+    pub refresh_diff: bool,
     /// Committed text per file, for gutter marks.
     pub bases: HashMap<PathBuf, Option<String>>,
     /// Blame labels per file, with the document version they belong to.
@@ -130,8 +142,40 @@ pub enum GitAction {
     Fetch,
     Log,
     Show(String),
+    /// Applies a one-hunk patch: to the index (`cached`) or the work tree,
+    /// reversed to unstage or discard.
+    ApplyHunk {
+        patch: String,
+        cached: bool,
+        reverse: bool,
+        done: &'static str,
+    },
     Base(PathBuf),
     Blame(PathBuf),
+}
+
+/// Runs git with `input` on stdin.
+fn git_input(cwd: &Path, args: &[&str], input: &str) -> Result<String, String> {
+    use std::io::Write;
+    let mut cmd = Command::new("git");
+    cmd.args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    no_window(&mut cmd);
+    let mut child = cmd.spawn().map_err(|e| format!("cannot run git: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(input.as_bytes())
+            .map_err(|e| e.to_string())?;
+    }
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
+    }
 }
 
 fn git(cwd: &Path, args: &[&str]) -> Result<String, String> {
@@ -352,6 +396,22 @@ pub fn run(tx: &Sender<TaskEvent>, root: PathBuf, action: GitAction, message: St
                 );
                 return send(GitResult::Log(parse_log(&out.unwrap_or_default())));
             }
+            GitAction::ApplyHunk {
+                patch,
+                cached,
+                reverse,
+                done: ok,
+            } => {
+                let mut args = vec!["apply", "--whitespace=nowarn"];
+                if cached {
+                    args.push("--cached");
+                }
+                if reverse {
+                    args.push("-R");
+                }
+                args.push("-");
+                send(done(git_input(&top, &args, &patch), ok));
+            }
             GitAction::Show(hash) => {
                 let text = git(
                     &top,
@@ -450,6 +510,8 @@ impl GitState {
             }
             GitResult::Done { message, failed } => {
                 self.busy = false;
+                self.confirm_revert = None;
+                self.refresh_diff = self.diff.is_some();
                 if !failed {
                     if message == "Committed" {
                         self.message.clear();
@@ -534,6 +596,12 @@ impl GitState {
             ui.weak(&self.status_line);
         });
         ui.separator();
+        if std::mem::take(&mut self.refresh_diff)
+            && action.is_none()
+            && let Some((path, staged, _)) = &self.diff
+        {
+            action = Some(GitAction::Diff(path.clone(), *staged));
+        }
         match self.view {
             GitView::Changes => self.changes_ui(ui, &mut action),
             GitView::Log => self.log_ui(ui, &mut action),
@@ -567,11 +635,22 @@ impl GitState {
     }
 
     fn changes_ui(&mut self, ui: &mut Ui, action: &mut Option<GitAction>) {
-        let staged: Vec<GitFile> = self.files.iter().filter(|f| f.staged()).cloned().collect();
+        let conflicted: Vec<GitFile> = self
+            .files
+            .iter()
+            .filter(|f| f.conflicted())
+            .cloned()
+            .collect();
+        let staged: Vec<GitFile> = self
+            .files
+            .iter()
+            .filter(|f| f.staged() && !f.conflicted())
+            .cloned()
+            .collect();
         let unstaged: Vec<GitFile> = self
             .files
             .iter()
-            .filter(|f| f.unstaged())
+            .filter(|f| f.unstaged() && !f.conflicted())
             .cloned()
             .collect();
         ui.columns(2, |cols| {
@@ -607,6 +686,37 @@ impl GitState {
                 .id_salt("git-files")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    if !conflicted.is_empty() {
+                        ui.label(
+                            RichText::new(format!("Conflicts ({})", conflicted.len()))
+                                .strong()
+                                .color(RED),
+                        );
+                        for f in &conflicted {
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .small_button("✔")
+                                    .on_hover_text("Mark resolved (stage)")
+                                    .clicked()
+                                {
+                                    *action = Some(GitAction::Stage(f.path.clone()));
+                                }
+                                ui.label(
+                                    RichText::new(format!("{}{}", f.index, f.worktree))
+                                        .monospace()
+                                        .color(RED),
+                                );
+                                if ui
+                                    .selectable_label(false, &f.path)
+                                    .on_hover_text("Open to resolve")
+                                    .clicked()
+                                {
+                                    *action = Some(GitAction::Open(f.path.clone()));
+                                }
+                            });
+                        }
+                        ui.add_space(6.0);
+                    }
                     for (title, list, is_staged) in
                         [("Staged", &staged, true), ("Changes", &unstaged, false)]
                     {
@@ -656,15 +766,145 @@ impl GitState {
                     ui.weak("Select a file to see its diff.");
                 }
                 Some((path, staged, text)) => {
-                    ui.label(
-                        RichText::new(format!("{path}{}", if *staged { "  (staged)" } else { "" }))
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "{path}{}",
+                                if *staged { "  (staged)" } else { "" }
+                            ))
                             .strong(),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.selectable_value(&mut self.side_by_side, true, "Side by side");
+                            ui.selectable_value(&mut self.side_by_side, false, "Unified");
+                        });
+                    });
+                    hunk_view(
+                        ui,
+                        text,
+                        *staged,
+                        self.side_by_side,
+                        &mut self.confirm_revert,
+                        action,
                     );
-                    diff_view(ui, text, "git-diff");
                 }
             }
         });
     }
+}
+
+/// The diff of one file, hunk by hunk, with stage / unstage / revert buttons.
+fn hunk_view(
+    ui: &mut Ui,
+    text: &str,
+    staged: bool,
+    side_by_side: bool,
+    confirm: &mut Option<usize>,
+    action: &mut Option<GitAction>,
+) {
+    let d = crate::diff::FileDiff::parse(text);
+    if !d.has_patch_header() {
+        // Untracked file (or an error message): show it as is.
+        return diff_view(ui, text, "git-diff");
+    }
+    let mono = |s: &str, c: Color32| RichText::new(s).monospace().color(c);
+    let bg_red = RED.gamma_multiply(0.18);
+    let bg_green = GREEN.gamma_multiply(0.18);
+    ScrollArea::both()
+        .id_salt("git-hunks")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for (i, h) in d.hunks.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.label(mono(&h.header, BLUE));
+                    let patch = || d.hunk_patch(i).unwrap_or_default();
+                    if staged {
+                        if ui.small_button("Unstage hunk").clicked() {
+                            *action = Some(GitAction::ApplyHunk {
+                                patch: patch(),
+                                cached: true,
+                                reverse: true,
+                                done: "Hunk unstaged",
+                            });
+                        }
+                    } else {
+                        if ui.small_button("Stage hunk").clicked() {
+                            *action = Some(GitAction::ApplyHunk {
+                                patch: patch(),
+                                cached: true,
+                                reverse: false,
+                                done: "Hunk staged",
+                            });
+                        }
+                        if *confirm == Some(i) {
+                            if ui
+                                .small_button(RichText::new("Confirm revert").color(RED))
+                                .on_hover_text("Discards these changes from the file")
+                                .clicked()
+                            {
+                                *action = Some(GitAction::ApplyHunk {
+                                    patch: patch(),
+                                    cached: false,
+                                    reverse: true,
+                                    done: "Hunk reverted",
+                                });
+                            }
+                            if ui.small_button("Cancel").clicked() {
+                                *confirm = None;
+                            }
+                        } else if ui
+                            .small_button("Revert hunk")
+                            .on_hover_text("Discard these changes")
+                            .clicked()
+                        {
+                            *confirm = Some(i);
+                        }
+                    }
+                });
+                if side_by_side {
+                    egui::Grid::new(("sbs", i))
+                        .num_columns(4)
+                        .spacing([6.0, 0.0])
+                        .show(ui, |ui| {
+                            for row in crate::diff::side_by_side(h) {
+                                for (cell, kind) in
+                                    [(&row.left, row.left_kind), (&row.right, row.right_kind)]
+                                {
+                                    let (bg, fg) = match kind {
+                                        crate::diff::Side::Removed => (bg_red, RED),
+                                        crate::diff::Side::Added => (bg_green, GREEN),
+                                        _ => (Color32::TRANSPARENT, ui.visuals().text_color()),
+                                    };
+                                    match cell {
+                                        Some((n, t)) => {
+                                            ui.label(mono(
+                                                &n.to_string(),
+                                                ui.visuals().weak_text_color(),
+                                            ));
+                                            ui.label(mono(t, fg).background_color(bg));
+                                        }
+                                        None => {
+                                            ui.label("");
+                                            ui.label("");
+                                        }
+                                    }
+                                }
+                                ui.end_row();
+                            }
+                        });
+                } else {
+                    for line in &h.lines {
+                        let c = match line.as_bytes().first() {
+                            Some(b'+') => GREEN,
+                            Some(b'-') => RED,
+                            _ => ui.visuals().text_color(),
+                        };
+                        ui.label(mono(line, c));
+                    }
+                }
+                ui.add_space(8.0);
+            }
+        });
 }
 
 fn diff_view(ui: &mut Ui, text: &str, salt: &str) {
@@ -769,6 +1009,74 @@ mod tests {
         };
         // Paths are repository-relative even though the project is a subfolder.
         assert_eq!(files[0].path, "app/a.php");
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn stage_and_unstage_one_hunk() {
+        if Command::new("git").arg("--version").output().is_err() {
+            return;
+        }
+        let repo = std::env::temp_dir().join(format!("phorge-hunk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(&repo).unwrap();
+        let lines: Vec<String> = (1..=30).map(|i| format!("line {i}")).collect();
+        std::fs::write(repo.join("a.txt"), lines.join("\n") + "\n").unwrap();
+        let id = [
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@e",
+            "-c",
+            "core.autocrlf=false",
+        ];
+        git(&repo, &["init", "-q"]).unwrap();
+        git(&repo, &[&id[..], &["add", "-A"]].concat()).unwrap();
+        git(&repo, &[&id[..], &["commit", "-q", "-m", "init"]].concat()).unwrap();
+        let mut changed = lines.clone();
+        changed[1] = "CHANGED 2".into();
+        changed[27] = "CHANGED 28".into();
+        std::fs::write(repo.join("a.txt"), changed.join("\n") + "\n").unwrap();
+        let diff = git(&repo, &["diff", "--", "a.txt"]).unwrap();
+        let d = crate::diff::FileDiff::parse(&diff);
+        assert_eq!(d.hunks.len(), 2);
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let wait = || loop {
+            if let TaskEvent::Git(GitResult::Done { failed, message }) =
+                rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap()
+            {
+                assert!(!failed, "{message}");
+                return;
+            }
+        };
+        run(
+            &tx,
+            repo.clone(),
+            GitAction::ApplyHunk {
+                patch: d.hunk_patch(1).unwrap(),
+                cached: true,
+                reverse: false,
+                done: "ok",
+            },
+            String::new(),
+        );
+        wait();
+        let staged = git(&repo, &["diff", "--cached"]).unwrap();
+        assert!(staged.contains("CHANGED 28") && !staged.contains("CHANGED 2\n"));
+        let cached = crate::diff::FileDiff::parse(&staged);
+        run(
+            &tx,
+            repo.clone(),
+            GitAction::ApplyHunk {
+                patch: cached.hunk_patch(0).unwrap(),
+                cached: true,
+                reverse: true,
+                done: "ok",
+            },
+            String::new(),
+        );
+        wait();
+        assert!(git(&repo, &["diff", "--cached"]).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&repo);
     }
 

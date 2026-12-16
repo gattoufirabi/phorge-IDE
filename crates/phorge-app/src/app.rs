@@ -12,6 +12,7 @@ use phorge_core::{Document, DocumentId, ProjectTree, SearchOptions};
 use phorge_lsp::lsp_types::{CompletionItem, CompletionTextEdit, Diagnostic, DiagnosticSeverity};
 use phorge_lsp::{LspClient, LspEvent, uri};
 
+mod conflicts;
 mod debug;
 mod framework_ui;
 mod intel;
@@ -124,6 +125,7 @@ pub struct PhorgeApp {
     intel: intel::IntelState,
     framework: framework_ui::FrameworkState,
     templates: Vec<phorge_config::Template>,
+    conflicts: Option<conflicts::ConflictCache>,
     analysis_running: bool,
     /// Gutter change marks of the active document: (doc, version, base length, marks).
     git_marks: Option<(
@@ -209,6 +211,7 @@ impl PhorgeApp {
             intel: intel::IntelState::default(),
             framework: framework_ui::FrameworkState::default(),
             templates: phorge_config::builtin_templates(),
+            conflicts: None,
             analysis_running: false,
             git_marks: None,
             composer_scripts: None,
@@ -1470,6 +1473,13 @@ impl PhorgeApp {
             "view.debug" => self.show_tab(BottomTab::Debug),
             "git.refresh" => self.git_action(GitAction::Refresh),
             "git.pull" => self.git_action(GitAction::Pull),
+            "git.accept_ours" => self.resolve_conflict(crate::diff::Resolution::Ours),
+            "git.accept_theirs" => self.resolve_conflict(crate::diff::Resolution::Theirs),
+            "git.accept_both" => self.resolve_conflict(crate::diff::Resolution::Both),
+            "git.next_conflict" => {
+                self.update_conflicts();
+                self.goto_conflict(true);
+            }
             "git.push" => self.git_action(GitAction::Push),
             "git.fetch" => self.git_action(GitAction::Fetch),
             "git.log" => {
@@ -1768,6 +1778,10 @@ impl PhorgeApp {
                         "view.debug",
                         "git.commit",
                         "git.blame",
+                        "git.next_conflict",
+                        "git.accept_ours",
+                        "git.accept_theirs",
+                        "git.accept_both",
                         "git.log",
                         "git.pull",
                         "git.push",
@@ -2177,6 +2191,8 @@ impl PhorgeApp {
                 });
             self.update_find_hits();
             self.find_bar_ui(ui);
+            self.update_conflicts();
+            self.conflict_bar(ui);
             let path = self.docs.get(self.active).and_then(|d| d.doc.path.clone());
             self.update_git_marks();
             let blame = path
@@ -2215,6 +2231,11 @@ impl PhorgeApp {
                     .filter(|_| self.settings.editor.inlay_hints)
                     .map(|(_, h)| h.as_slice()),
                 is_template: Some(&is_template),
+                line_backgrounds: self
+                    .conflicts
+                    .as_ref()
+                    .filter(|c| !c.blocks.is_empty())
+                    .map(|c| &c.tints),
             };
             if let Some(od) = self.docs.get_mut(self.active) {
                 let out = od.show(ui, &style, popup_open);

@@ -71,6 +71,8 @@ pub struct EditorStyle<'a> {
     pub blame: Option<&'a [String]>,
     /// Inlay hints for the current text: (byte, label), sorted.
     pub inlay_hints: Option<&'a [(usize, String)]>,
+    /// Background tint per 0-based line (merge conflicts).
+    pub line_backgrounds: Option<&'a std::collections::HashMap<usize, Color32>>,
     /// Whether a word is a live template abbreviation here (Tab expands it).
     pub is_template: Option<&'a dyn Fn(&str) -> bool>,
 }
@@ -1924,6 +1926,13 @@ impl OpenDoc {
                     let ci = paint.display_index(&self.doc.text, &r, byte);
                     text_x + galley.pos_from_cursor(CCursor::new(ci)).min.x
                 };
+                if let Some(bg) = style.line_backgrounds.and_then(|b| b.get(&line)) {
+                    painter.rect_filled(
+                        Rect::from_x_y_ranges(visible.x_range(), y..=y + row_h),
+                        0.0,
+                        *bg,
+                    );
+                }
                 if style.exec_line == Some(line + 1) {
                     painter.rect_filled(
                         Rect::from_x_y_ranges(visible.x_range(), y..=y + row_h),

@@ -6,6 +6,7 @@
 mod analysis;
 mod app;
 mod commands;
+mod diff;
 mod editor;
 mod find_bar;
 mod framework;
