@@ -55,7 +55,9 @@ pub struct PluginCommand {
     pub id: String,
     pub title: String,
     /// Shell command line; placeholders: {file} {dir} {project} {line}
-    /// {column} {selection} {word} {plugin}.
+    /// {column} {selection} {word} {plugin}. Empty for a WebAssembly
+    /// plugin's command, which the module handles.
+    #[serde(default)]
     pub run: String,
     #[serde(default)]
     pub keybinding: Option<String>,
@@ -87,6 +89,20 @@ pub struct PluginManifest {
     pub commands: Vec<PluginCommand>,
     #[serde(default)]
     pub on_save: Vec<SaveHook>,
+    /// A WebAssembly module (`.wasm`, or `.wat` text) in the plugin folder
+    /// that handles commands without `run` and renders panels.
+    #[serde(default)]
+    pub wasm: Option<String>,
+    #[serde(default)]
+    pub panels: Vec<PanelDef>,
+}
+
+/// A tool-window tab drawn by a WebAssembly plugin.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PanelDef {
+    pub id: String,
+    pub title: String,
 }
 
 #[derive(Debug, Clone)]
@@ -132,6 +148,18 @@ pub fn load_plugins(dir: &Path) -> (Vec<Plugin>, Vec<String>) {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
+                if manifest.wasm.is_none()
+                    && let Some(c) = manifest.commands.iter().find(|c| c.run.trim().is_empty())
+                {
+                    errors.push(format!(
+                        "{}: command `{}` has no `run` (and no `wasm` module)",
+                        file.display(),
+                        c.id
+                    ));
+                }
+                if !manifest.panels.is_empty() && manifest.wasm.is_none() {
+                    errors.push(format!("{}: panels need a `wasm` module", file.display()));
+                }
                 for hook in &manifest.on_save {
                     if !manifest.commands.iter().any(|c| c.id == hook.command) {
                         errors.push(format!(
@@ -218,7 +246,7 @@ command = "fix"
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins");
         let (plugins, errors) = load_plugins(&dir);
         assert!(errors.is_empty(), "{errors:?}");
-        assert_eq!(plugins.len(), 3);
+        assert_eq!(plugins.len(), 4);
         for p in &plugins {
             for c in &p.manifest.commands {
                 if let Some(k) = &c.keybinding {

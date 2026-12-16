@@ -10,8 +10,8 @@ mod theme;
 
 pub use keymap::{Keymap, Shortcut, default_keymap};
 pub use plugins::{
-    Plugin, PluginCommand, PluginInput, PluginManifest, PluginOutput, SaveHook, glob_match,
-    load_plugins,
+    PanelDef, Plugin, PluginCommand, PluginInput, PluginManifest, PluginOutput, SaveHook,
+    glob_match, load_plugins,
 };
 pub use settings::{
     DatabaseSettings, DbConnection, DebugSettings, EditorSettings, InterpreterSettings,

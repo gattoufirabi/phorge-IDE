@@ -21,6 +21,7 @@ mod lsp_actions;
 mod plugins;
 mod runconfig;
 mod templates;
+mod wasm_plugins;
 pub use plugins::PluginDone;
 mod refactor;
 mod references;
@@ -130,6 +131,7 @@ pub struct PhorgeApp {
     conflicts: Option<conflicts::ConflictCache>,
     last_run_config: Option<usize>,
     db: database_ui::DbState,
+    wasm: wasm_plugins::WasmState,
     analysis_running: bool,
     /// Gutter change marks of the active document: (doc, version, base length, marks).
     git_marks: Option<(
@@ -218,6 +220,7 @@ impl PhorgeApp {
             conflicts: None,
             last_run_config: None,
             db: database_ui::DbState::default(),
+            wasm: wasm_plugins::WasmState::default(),
             analysis_running: false,
             git_marks: None,
             composer_scripts: None,
@@ -277,6 +280,7 @@ impl PhorgeApp {
         self.themes = themes;
         self.keymap = keymap;
         self.plugins = plugins;
+        self.wasm.clear();
         self.config_errors.retain(|e| {
             !e.contains("theme")
                 && !e.contains("keymap")
@@ -2140,6 +2144,13 @@ impl PhorgeApp {
                     ui.selectable_value(&mut self.bottom_tab, BottomTab::Tests, "Tests");
                     ui.selectable_value(&mut self.bottom_tab, BottomTab::Composer, "Composer");
                     ui.selectable_value(&mut self.bottom_tab, BottomTab::Database, "Database");
+                    for (i, (_, _, title)) in self.plugin_panels().into_iter().enumerate() {
+                        ui.selectable_value(
+                            &mut self.bottom_tab,
+                            BottomTab::PluginPanel(i as u16),
+                            format!("🧩 {title}"),
+                        );
+                    }
                     if let Some(fw) = self.framework.kind {
                         ui.selectable_value(&mut self.bottom_tab, BottomTab::Framework, fw.name());
                     }
@@ -2164,6 +2175,7 @@ impl PhorgeApp {
                     BottomTab::Composer => self.composer_tab(ui),
                     BottomTab::Framework => self.framework_tab(ui),
                     BottomTab::Database => self.database_tab(ui, ctx),
+                    BottomTab::PluginPanel(i) => self.plugin_panel_tab(ui, usize::from(i)),
                     BottomTab::Tests => {
                         let file = self.docs.get(self.active).and_then(|d| d.doc.path.clone());
                         let at = self.test_scope_at_cursor().and_then(|s| match s {

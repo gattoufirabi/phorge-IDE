@@ -1,0 +1,16 @@
+name = "WebAssembly counter"
+description = "An in-process WebAssembly plugin: a panel with state, and two commands."
+wasm = "plugin.wat"
+
+[[panels]]
+id = "counter"
+title = "Counter"
+
+[[commands]]
+id = "todo"
+title = "Insert TODO comment"
+keybinding = "Ctrl+Alt+Shift+O"
+
+[[commands]]
+id = "hello"
+title = "Say hello"

@@ -75,6 +75,9 @@ impl PhorgeApp {
         if cmd.save_before && self.docs.get(self.active).is_some_and(|d| d.doc.is_dirty()) {
             self.save_doc_no_hooks(self.active, ctx);
         }
+        if cmd.run.trim().is_empty() && plugin.manifest.wasm.is_some() {
+            return self.run_wasm_command(&plugin, &cmd);
+        }
         self.spawn_plugin(&plugin, &cmd);
     }
 
@@ -96,7 +99,11 @@ impl PhorgeApp {
             })
             .collect();
         for (p, c) in hooks {
-            self.spawn_plugin(&p, &c);
+            if c.run.trim().is_empty() && p.manifest.wasm.is_some() {
+                self.run_wasm_command(&p, &c);
+            } else {
+                self.spawn_plugin(&p, &c);
+            }
         }
     }
 

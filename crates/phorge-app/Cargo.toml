@@ -24,6 +24,8 @@ vt100 = "0.18.1"
 phorge-debug = { version = "0.1.0", path = "../phorge-debug" }
 roxmltree = "0.20"
 similar = "3.3.0"
+wasmi = "0.46.0"
+wat = "1.258.3"
 
 [lints]
 workspace = true
