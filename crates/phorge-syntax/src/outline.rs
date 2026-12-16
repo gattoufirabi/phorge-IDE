@@ -92,6 +92,105 @@ fn collect(node: Node<'_>, text: &str, out: &mut Vec<OutlineItem>) {
     }
 }
 
+/// Outline of JavaScript / TypeScript: classes, functions, methods,
+/// interfaces, types, enums, and `const X = () => …` (React components).
+pub(crate) fn compute_script(tree: &Tree, text: &str) -> Vec<OutlineItem> {
+    let mut out = Vec::new();
+    collect_script(tree.root_node(), text, &mut out, true);
+    out
+}
+
+fn collect_script(node: Node<'_>, text: &str, out: &mut Vec<OutlineItem>, top: bool) {
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        let kind = match child.kind() {
+            "class_declaration" | "class" | "abstract_class_declaration" => {
+                Some(OutlineKind::Class)
+            }
+            "function_declaration" | "generator_function_declaration" => {
+                Some(OutlineKind::Function)
+            }
+            "method_definition" => Some(OutlineKind::Method),
+            "interface_declaration" => Some(OutlineKind::Interface),
+            "type_alias_declaration" => Some(OutlineKind::Trait),
+            "enum_declaration" => Some(OutlineKind::Enum),
+            "public_field_definition" | "field_definition" => Some(OutlineKind::Property),
+            "lexical_declaration" | "variable_declaration" if top => {
+                let mut c = child.walk();
+                for decl in child
+                    .named_children(&mut c)
+                    .filter(|d| d.kind() == "variable_declarator")
+                {
+                    let (Some(name), value) = (
+                        decl.child_by_field_name("name"),
+                        decl.child_by_field_name("value"),
+                    ) else {
+                        continue;
+                    };
+                    if name.kind() != "identifier" {
+                        continue;
+                    }
+                    let func = value.is_some_and(|v| {
+                        matches!(
+                            v.kind(),
+                            "arrow_function"
+                                | "function_expression"
+                                | "function"
+                                | "call_expression"
+                        )
+                    });
+                    out.push(OutlineItem {
+                        kind: if func {
+                            OutlineKind::Function
+                        } else {
+                            OutlineKind::Constant
+                        },
+                        name: text[name.byte_range()].to_owned(),
+                        name_byte: name.start_byte(),
+                        children: Vec::new(),
+                    });
+                }
+                None
+            }
+            _ => None,
+        };
+        match kind {
+            Some(kind) => {
+                let name_node = child.child_by_field_name("name");
+                let mut item = OutlineItem {
+                    kind,
+                    name: name_node.map_or_else(
+                        || "(anonymous)".to_owned(),
+                        |n| text[n.byte_range()].to_owned(),
+                    ),
+                    name_byte: name_node.unwrap_or(child).start_byte(),
+                    children: Vec::new(),
+                };
+                if matches!(kind, OutlineKind::Class | OutlineKind::Interface)
+                    && let Some(body) = child.child_by_field_name("body")
+                {
+                    collect_script(body, text, &mut item.children, false);
+                }
+                out.push(item);
+            }
+            // export statements, namespaces and other wrappers.
+            None if matches!(
+                child.kind(),
+                "export_statement"
+                    | "program"
+                    | "internal_module"
+                    | "statement_block"
+                    | "module"
+                    | "ambient_declaration"
+            ) =>
+            {
+                collect_script(child, text, out, top);
+            }
+            None => {}
+        }
+    }
+}
+
 fn push_named_descendants(
     node: Node<'_>,
     kind: &str,

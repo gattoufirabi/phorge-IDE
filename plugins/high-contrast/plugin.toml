@@ -1,0 +1,6 @@
+name = "High Contrast Themes"
+description = "Dark and light themes with maximum contrast, for accessibility and bright rooms."
+themes = [
+    "themes/high-contrast-dark.toml",
+    "themes/high-contrast-light.toml",
+]

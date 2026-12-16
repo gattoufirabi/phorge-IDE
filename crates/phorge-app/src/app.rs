@@ -12,12 +12,29 @@ use phorge_core::{Document, DocumentId, ProjectTree, SearchOptions};
 use phorge_lsp::lsp_types::{CompletionItem, CompletionTextEdit, Diagnostic, DiagnosticSeverity};
 use phorge_lsp::{LspClient, LspEvent, uri};
 
+/// The ready language server for the active document. A macro so it
+/// borrows only the fields it reads (callers then set `pending_*`).
+macro_rules! active_lsp {
+    ($s:expr) => {
+        $s.docs.get($s.active).and_then(|od| {
+            crate::app::pick_lsp(
+                &$s.lsp,
+                &$s.servers,
+                od.doc.path.as_deref()?,
+                od.doc.is_php(),
+            )
+            .filter(|l| l.ready)
+        })
+    };
+}
+
 mod conflicts;
 mod database_ui;
 mod debug;
 mod framework_ui;
 mod intel;
 mod lsp_actions;
+mod plugin_manager;
 mod plugins;
 mod runconfig;
 mod templates;
@@ -61,6 +78,26 @@ struct Lsp {
     rx: Receiver<LspEvent>,
     ready: bool,
     name: String,
+    /// The configured server's name (non-PHP servers).
+    label: String,
+    /// Extensions a non-PHP server handles.
+    exts: Vec<String>,
+}
+
+/// The server for a file: the PHP one, or the server for its extension.
+fn pick_lsp<'a>(
+    php: &'a Option<Lsp>,
+    servers: &'a [Lsp],
+    path: &Path,
+    is_php: bool,
+) -> Option<&'a Lsp> {
+    if is_php {
+        return php.as_ref();
+    }
+    let ext = path.extension()?.to_string_lossy();
+    servers
+        .iter()
+        .find(|s| s.exts.iter().any(|x| x.eq_ignore_ascii_case(&ext)))
 }
 
 pub struct PhorgeApp {
@@ -77,6 +114,10 @@ pub struct PhorgeApp {
     active: usize,
 
     lsp: Option<Lsp>,
+    /// Language servers for other languages (TypeScript, CSS…).
+    servers: Vec<Lsp>,
+    /// Servers already started (or tried) for this project.
+    servers_tried: std::collections::HashSet<String>,
     lsp_status: String,
     lsp_diags: HashMap<PathBuf, Vec<Diagnostic>>,
     lsp_log: VecDeque<String>,
@@ -120,6 +161,7 @@ pub struct PhorgeApp {
     terminal: Option<Terminal>,
     tests: TestState,
     plugins: Vec<phorge_config::Plugin>,
+    plugin_mgr: plugin_manager::PluginManager,
     /// Navigation history (file, byte) and the position in it.
     nav: Vec<(PathBuf, usize)>,
     nav_pos: usize,
@@ -170,6 +212,8 @@ impl PhorgeApp {
             docs: Vec::new(),
             active: 0,
             lsp: None,
+            servers: Vec::new(),
+            servers_tried: std::collections::HashSet::new(),
             lsp_status: "Language server: off".into(),
             lsp_diags: HashMap::new(),
             lsp_log: VecDeque::new(),
@@ -211,6 +255,7 @@ impl PhorgeApp {
             terminal: None,
             tests: TestState::default(),
             plugins: Vec::new(),
+            plugin_mgr: plugin_manager::PluginManager::default(),
             nav: Vec::new(),
             nav_pos: 0,
             recent: Vec::new(),
@@ -271,11 +316,36 @@ impl PhorgeApp {
     // ----- configuration -------------------------------------------------
 
     fn reload_config_dependents(&mut self, ctx: &Context) {
-        let (themes, theme_errors) = self.store.load_themes();
+        let (mut themes, mut theme_errors) = self.store.load_themes();
         let (keymap, key_errors) = Keymap::build(&self.settings.keymap);
-        let (plugins, plugin_errors) = phorge_config::load_plugins(&self.store.plugins_dir());
-        let (templates, template_error) =
-            phorge_config::load_templates(&self.store.templates_path());
+        let (all_plugins, mut plugin_errors) =
+            phorge_config::load_plugins(&self.store.plugins_dir());
+        let plugins: Vec<phorge_config::Plugin> = all_plugins
+            .iter()
+            .filter(|p| !self.settings.plugins.disabled.contains(&p.key))
+            .cloned()
+            .collect();
+        self.plugin_mgr.installed = all_plugins;
+        // Templates: built-ins, then plugins', then the user's file (wins).
+        let mut templates = phorge_config::builtin_templates();
+        for p in &plugins {
+            for t in &p.manifest.templates {
+                plugin_errors.extend(
+                    phorge_config::extend_templates(&mut templates, &p.dir.join(t))
+                        .map(|e| format!("plugin {}: {e}", p.key)),
+                );
+            }
+            // Plugin themes never replace a built-in or user theme of the same name.
+            for t in &p.manifest.themes {
+                match phorge_config::load_theme_file(&p.dir.join(t)) {
+                    Ok(th) if !themes.iter().any(|x| x.name == th.name) => themes.push(th),
+                    Ok(_) => {}
+                    Err(e) => theme_errors.push(format!("plugin {}: {e}", p.key)),
+                }
+            }
+        }
+        let template_error =
+            phorge_config::extend_templates(&mut templates, &self.store.templates_path());
         self.templates = templates;
         self.themes = themes;
         self.keymap = keymap;
@@ -420,7 +490,10 @@ impl PhorgeApp {
         }
         let path = od.doc.path.clone().unwrap_or_default();
         let is_php = od.doc.is_php();
-        if let (Some(lsp), Ok(u)) = (&self.lsp, uri::from_path(&path)) {
+        if let (Some(lsp), Ok(u)) = (
+            pick_lsp(&self.lsp, &self.servers, &path, is_php),
+            uri::from_path(&path),
+        ) {
             let _ = lsp.client.did_save(&u);
         }
         if is_php && self.settings.php.lint_on_save {
@@ -461,7 +534,8 @@ impl PhorgeApp {
             return;
         }
         let od = self.docs.remove(i);
-        if let (Some(lsp), Some(path)) = (&self.lsp, &od.doc.path)
+        if let Some(path) = &od.doc.path
+            && let Some(lsp) = pick_lsp(&self.lsp, &self.servers, path, od.doc.is_php())
             && od.lsp_version.is_some()
             && let Ok(u) = uri::from_path(path)
         {
@@ -561,6 +635,8 @@ impl PhorgeApp {
 
     fn start_lsp(&mut self) {
         self.lsp = None;
+        self.servers.clear();
+        self.servers_tried.clear();
         self.lsp_diags.clear();
         for d in &mut self.docs {
             d.lsp_version = None;
@@ -584,6 +660,8 @@ impl PhorgeApp {
                     rx,
                     ready: false,
                     name: cfg.command.clone(),
+                    label: "PHP".into(),
+                    exts: Vec::new(),
                 });
             }
             Err(e) => {
@@ -594,16 +672,26 @@ impl PhorgeApp {
     }
 
     fn poll_lsp(&mut self, ctx: &Context) {
-        let Some(lsp) = &mut self.lsp else { return };
-        let events: Vec<LspEvent> = lsp.rx.try_iter().collect();
-        for ev in events {
+        // Events from every server, tagged with their source (None = PHP).
+        let mut events: Vec<(Option<usize>, LspEvent)> = Vec::new();
+        if let Some(l) = &self.lsp {
+            events.extend(l.rx.try_iter().map(|e| (None, e)));
+        }
+        for (i, s) in self.servers.iter().enumerate() {
+            events.extend(s.rx.try_iter().map(|e| (Some(i), e)));
+        }
+        for (src, ev) in events {
             match ev {
                 LspEvent::Ready { server_name } => {
-                    if let Some(l) = &mut self.lsp {
+                    let server = match src {
+                        None => self.lsp.as_mut(),
+                        Some(i) => self.servers.get_mut(i),
+                    };
+                    if let Some(l) = server {
                         l.ready = true;
                         l.name.clone_from(&server_name);
                     }
-                    self.lsp_status = format!("{server_name} ready");
+                    self.lsp_status = self.servers_status(&server_name);
                 }
                 LspEvent::Diagnostics {
                     uri: u,
@@ -722,23 +810,117 @@ impl PhorgeApp {
                     }
                 }
                 LspEvent::Exited(reason) => {
-                    self.lsp_status = format!("Language server stopped: {reason}");
+                    let name = match src {
+                        None => self.lsp.take().map(|l| l.name),
+                        Some(i) if i < self.servers.len() => Some(self.servers.remove(i).label),
+                        Some(_) => None,
+                    };
+                    let name = name.unwrap_or_else(|| "Language server".into());
+                    self.lsp_status = format!("{name} stopped: {reason}");
                     self.lsp_log.push_back(self.lsp_status.clone());
-                    self.lsp = None;
                     return;
                 }
             }
         }
     }
 
-    /// Sends didOpen/didChange for PHP documents whose text changed.
-    fn sync_lsp(&mut self) {
-        let Some(lsp) = &self.lsp else { return };
-        if !lsp.ready {
+    /// Status line text: the PHP server and the other running servers.
+    fn servers_status(&self, latest: &str) -> String {
+        let mut names: Vec<&str> = self
+            .lsp
+            .iter()
+            .chain(&self.servers)
+            .filter(|l| l.ready)
+            .map(|l| l.name.as_str())
+            .collect();
+        names.dedup();
+        if names.len() > 1 {
+            format!("{} ready", names.join(" · "))
+        } else {
+            format!("{latest} ready")
+        }
+    }
+
+    /// Every configured server for non-PHP files, plugins' included.
+    fn language_servers(&self) -> Vec<phorge_config::LanguageServer> {
+        let mut out = self.settings.lsp.servers.clone();
+        for p in &self.plugins {
+            for s in &p.manifest.language_servers {
+                if !out.iter().any(|o| o.name == s.name) {
+                    let mut s = s.clone();
+                    // A command shipped in the plugin folder.
+                    let local = p.dir.join(&s.command);
+                    if local.is_file() {
+                        s.command = local.display().to_string();
+                    }
+                    out.push(s);
+                }
+            }
+        }
+        out
+    }
+
+    /// Starts the server for each open non-PHP file type, once per project.
+    fn start_needed_servers(&mut self) {
+        if !self.settings.lsp.enabled {
             return;
         }
+        let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
+            return;
+        };
+        let needed = self
+            .docs
+            .iter()
+            .any(|d| !d.doc.is_php() && d.doc.path.is_some() && d.lsp_version.is_none());
+        if !needed {
+            return;
+        }
+        for spec in self.language_servers() {
+            if !spec.enabled || self.servers_tried.contains(&spec.name) {
+                continue;
+            }
+            if !self
+                .docs
+                .iter()
+                .any(|d| d.doc.path.as_deref().is_some_and(|p| spec.handles(p)))
+            {
+                continue;
+            }
+            self.servers_tried.insert(spec.name.clone());
+            let init = spec
+                .initialization_options
+                .as_ref()
+                .and_then(|t| serde_json::to_value(t).ok());
+            match LspClient::spawn(&spec.command, &spec.args, &root, init) {
+                Ok((client, rx)) => {
+                    self.lsp_status = format!("{}: starting {}…", spec.name, spec.command);
+                    self.servers.push(Lsp {
+                        client,
+                        rx,
+                        ready: false,
+                        name: spec.name.clone(),
+                        label: spec.name.clone(),
+                        exts: spec.extensions.clone(),
+                    });
+                }
+                Err(e) => {
+                    let msg = format!("{} language server unavailable: {e:#}", spec.name);
+                    self.lsp_log.push_back(msg.clone());
+                    self.notify(msg);
+                }
+            }
+        }
+    }
+
+    /// Sends didOpen/didChange for documents whose text changed, to the
+    /// server for their language.
+    fn sync_lsp(&mut self) {
+        self.start_needed_servers();
         for od in &mut self.docs {
-            let (Some(path), true) = (&od.doc.path, od.doc.is_php()) else {
+            let Some(path) = &od.doc.path else { continue };
+            let Some(lsp) =
+                pick_lsp(&self.lsp, &self.servers, path, od.doc.is_php()).filter(|l| l.ready)
+            else {
                 continue;
             };
             if od.lsp_version == Some(od.doc.version) {
@@ -748,7 +930,12 @@ impl PhorgeApp {
                 continue;
             };
             let res = if od.lsp_version.is_none() {
-                lsp.client.did_open(&u, &od.doc.text, od.doc.version)
+                lsp.client.did_open(
+                    &u,
+                    phorge_syntax::Lang::language_id(path),
+                    &od.doc.text,
+                    od.doc.version,
+                )
             } else {
                 lsp.client.did_change(&u, &od.doc.text, od.doc.version)
             };
@@ -772,7 +959,7 @@ impl PhorgeApp {
         let Some((u, line, col)) = self.lsp_position() else {
             return;
         };
-        let Some(lsp) = self.lsp.as_ref().filter(|l| l.ready) else {
+        let Some(lsp) = active_lsp!(self) else {
             return;
         };
         if let (Ok(id), Some(od)) = (
@@ -788,7 +975,7 @@ impl PhorgeApp {
         let Some((u, line, col)) = self.lsp_position() else {
             return;
         };
-        match self.lsp.as_ref().filter(|l| l.ready) {
+        match active_lsp!(self) {
             Some(lsp) => self.pending_definition = lsp.client.definition(&u, line, col).ok(),
             None => self.notify("Go to definition needs a running language server".into()),
         }
@@ -799,7 +986,7 @@ impl PhorgeApp {
         let Some((u, line, col)) = self.lsp_position() else {
             return;
         };
-        if let Some(lsp) = self.lsp.as_ref().filter(|l| l.ready) {
+        if let Some(lsp) = active_lsp!(self) {
             self.pending_hover = lsp.client.hover(&u, line, col).ok();
         }
     }
@@ -1339,6 +1526,10 @@ impl PhorgeApp {
                 let _ = std::fs::create_dir_all(&dir);
                 open_in_file_manager(&dir);
             }
+            "plugins.manage" => {
+                self.plugin_mgr.open = true;
+                self.reload_config_dependents(ctx);
+            }
             "plugins.reload" => {
                 self.reload_config_dependents(ctx);
                 self.notify(format!("{} plugin(s) loaded", self.plugins.len()));
@@ -1394,6 +1585,7 @@ impl PhorgeApp {
             "project.close" => {
                 self.project = None;
                 self.lsp = None;
+                self.servers.clear();
                 self.lsp_status = "Language server: off".into();
             }
             "palette.open" => self.palette.open(">"),
@@ -1932,7 +2124,7 @@ impl PhorgeApp {
                         }
                     }
                     ui.separator();
-                    for id in ["plugins.open_folder", "plugins.reload"] {
+                    for id in ["plugins.manage", "plugins.open_folder", "plugins.reload"] {
                         if ui.button(commands::label(id)).clicked() {
                             chosen = Some(id.to_owned());
                         }
@@ -2016,7 +2208,7 @@ impl PhorgeApp {
                             );
                         }
                         ui.label(
-                            RichText::new(if od.doc.is_php() { "PHP" } else { "Text" }).small(),
+                            RichText::new(od.syntax().map_or("Text", |s| s.lang().name())).small(),
                         );
                         ui.label(RichText::new("UTF-8").small());
                     }
@@ -2579,16 +2771,19 @@ impl eframe::App for PhorgeApp {
                 SettingsAction::Changed => self.settings_changed(ctx),
                 SettingsAction::EditFile => self.run_command(ctx, "settings.edit_file"),
                 SettingsAction::OpenThemesFolder => self.run_command(ctx, "settings.open_themes"),
+                SettingsAction::ManagePlugins => self.run_command(ctx, "plugins.manage"),
                 SettingsAction::None => {}
             }
         }
         self.close_dialog(ctx);
+        self.plugin_manager(ctx);
         self.rename_dialog(ctx);
         self.replace_files_dialog(ctx);
         self.sync_lsp();
 
         // Background work (LSP, tasks) reports through channels: keep polling.
         let busy = self.lsp.is_some()
+            || !self.servers.is_empty()
             || self.find.running
             || self.pending_completion.is_some()
             || self.pending_rename.is_some()

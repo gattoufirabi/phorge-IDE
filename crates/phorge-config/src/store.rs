@@ -159,6 +159,12 @@ const HEADER: &str = "\
 # Key bindings: add a [keymap] table, e.g.  \"palette.open\" = \"Ctrl+Shift+A\"
 ";
 
+/// One theme file (themes folder or a plugin's).
+pub fn load_theme_file(path: &Path) -> Result<Theme, String> {
+    let text = read(path).map_err(|e| e.to_string())?;
+    toml::from_str::<Theme>(&text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
 fn read(path: &Path) -> Result<String, ConfigError> {
     fs::read_to_string(path).map_err(|source| ConfigError::Io {
         path: path.into(),

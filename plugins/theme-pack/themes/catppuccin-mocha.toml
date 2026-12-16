@@ -1,0 +1,30 @@
+name = "Catppuccin Mocha"
+dark = true
+
+[ui]
+background = "#181825"
+panel = "#181825"
+editor_background = "#1e1e2e"
+text = "#cdd6f4"
+text_muted = "#7f849c"
+accent = "#cba6f7"
+selection = "#45475a"
+current_line = "#25253a"
+gutter = "#585b70"
+border = "#11111b"
+error = "#f38ba8"
+warning = "#f9e2af"
+
+[syntax]
+keyword = "#cba6f7"
+function = "#89b4fa"
+type = "#f9e2af"
+variable = "#cdd6f4"
+property = "#b4befe"
+constant = "#fab387"
+string = "#a6e3a1"
+number = "#fab387"
+comment = "#7f849c"
+operator = "#89dceb"
+tag = "#89b4fa"
+namespace = "#f9e2af"

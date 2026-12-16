@@ -1,0 +1,23 @@
+name = "Next.js"
+description = "Next.js snippets (pages, layouts, route handlers, server actions, metadata) and next dev / build / lint. Phorge lists the app's routes in the Framework panel (Alt+6)."
+templates = ["templates.toml"]
+
+[[commands]]
+id = "dev"
+title = "next dev"
+run = "npx --no-install next dev"
+
+[[commands]]
+id = "build"
+title = "next build"
+run = "npx --no-install next build"
+
+[[commands]]
+id = "lint"
+title = "next lint"
+run = "npx --no-install next lint"
+
+[[commands]]
+id = "typecheck"
+title = "Type-check (tsc --noEmit)"
+run = "npx --no-install tsc --noEmit --pretty false"

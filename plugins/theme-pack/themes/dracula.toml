@@ -1,0 +1,30 @@
+name = "Dracula"
+dark = true
+
+[ui]
+background = "#21222c"
+panel = "#191a21"
+editor_background = "#282a36"
+text = "#f8f8f2"
+text_muted = "#6272a4"
+accent = "#bd93f9"
+selection = "#44475a"
+current_line = "#2f3142"
+gutter = "#6272a4"
+border = "#191a21"
+error = "#ff5555"
+warning = "#ffb86c"
+
+[syntax]
+keyword = "#ff79c6"
+function = "#50fa7b"
+type = "#8be9fd"
+variable = "#f8f8f2"
+property = "#66d9ef"
+constant = "#bd93f9"
+string = "#f1fa8c"
+number = "#bd93f9"
+comment = "#6272a4"
+operator = "#ff79c6"
+tag = "#ff79c6"
+namespace = "#8be9fd"

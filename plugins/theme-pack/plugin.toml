@@ -1,0 +1,12 @@
+name = "Theme Pack"
+description = "Popular color schemes: Dracula, Nord, Gruvbox, One Dark, Tokyo Night, Catppuccin, Solarized."
+themes = [
+    "themes/dracula.toml",
+    "themes/nord.toml",
+    "themes/gruvbox-dark.toml",
+    "themes/one-dark.toml",
+    "themes/tokyo-night.toml",
+    "themes/catppuccin-mocha.toml",
+    "themes/solarized-light.toml",
+    "themes/catppuccin-latte.toml",
+]

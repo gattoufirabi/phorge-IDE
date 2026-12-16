@@ -95,6 +95,15 @@ pub struct PluginManifest {
     pub wasm: Option<String>,
     #[serde(default)]
     pub panels: Vec<PanelDef>,
+    /// Color themes (TOML files in the plugin folder, like user themes).
+    #[serde(default)]
+    pub themes: Vec<String>,
+    /// Live-template files (TOML, like `templates.toml`).
+    #[serde(default)]
+    pub templates: Vec<String>,
+    /// Language servers for other file types.
+    #[serde(default)]
+    pub language_servers: Vec<crate::LanguageServer>,
 }
 
 /// A tool-window tab drawn by a WebAssembly plugin.
@@ -148,6 +157,14 @@ pub fn load_plugins(dir: &Path) -> (Vec<Plugin>, Vec<String>) {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
+                for f in manifest.themes.iter().chain(&manifest.templates) {
+                    if !d.join(f).is_file() {
+                        errors.push(format!(
+                            "{}: `{f}` not found in the plugin folder",
+                            file.display()
+                        ));
+                    }
+                }
                 if manifest.wasm.is_none()
                     && let Some(c) = manifest.commands.iter().find(|c| c.run.trim().is_empty())
                 {
@@ -183,6 +200,15 @@ pub fn load_plugins(dir: &Path) -> (Vec<Plugin>, Vec<String>) {
 
 /// Minimal glob for file names: `*` matches any run of characters.
 pub fn glob_match(pattern: &str, name: &str) -> bool {
+    // `*.{js,ts}`: any of the alternatives.
+    if let (Some(open), Some(close)) = (pattern.find('{'), pattern.find('}'))
+        && open < close
+    {
+        let (head, tail) = (&pattern[..open], &pattern[close + 1..]);
+        return pattern[open + 1..close]
+            .split(',')
+            .any(|alt| glob_match(&format!("{head}{}{tail}", alt.trim()), name));
+    }
     let parts: Vec<&str> = pattern.split('*').collect();
     if parts.len() == 1 {
         return pattern.eq_ignore_ascii_case(name);
@@ -239,6 +265,31 @@ command = "fix"
         let p = &plugins[0];
         assert_eq!(p.command_id(&p.manifest.commands[0]), "plugin.fixer.fix");
         assert_eq!(p.manifest.commands[0].output, PluginOutput::Reload);
+    }
+
+    #[test]
+    fn bundled_plugins_are_valid() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+        let (plugins, errors) = load_plugins(&dir);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(plugins.len(), 4);
+        let mut themes = 0;
+        for p in &plugins {
+            for t in &p.manifest.themes {
+                crate::load_theme_file(&p.dir.join(t)).expect("theme parses");
+                themes += 1;
+            }
+            for t in &p.manifest.templates {
+                let mut all = Vec::new();
+                assert_eq!(
+                    crate::templates::extend_templates(&mut all, &p.dir.join(t)),
+                    None
+                );
+                assert!(all.len() >= 10, "{t}");
+            }
+        }
+        assert_eq!(themes, 10);
+        assert!(glob_match("*.{js,tsx}", "Page.TSX") && !glob_match("*.{js,tsx}", "a.ts"));
     }
 
     #[test]

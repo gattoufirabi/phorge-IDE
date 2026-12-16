@@ -123,7 +123,6 @@ enum Pending {
 pub struct LspClient {
     stdin: Arc<Mutex<ChildStdin>>,
     child: Child,
-    next_id: AtomicI64,
     pending: Arc<Mutex<HashMap<i64, Pending>>>,
 }
 
@@ -183,7 +182,6 @@ impl LspClient {
         let client = Self {
             stdin,
             child,
-            next_id: AtomicI64::new(1),
             pending,
         };
         let root_uri = uri::from_path(root)?;
@@ -209,13 +207,13 @@ impl LspClient {
         Ok((client, rx))
     }
 
-    pub fn did_open(&self, uri: &Uri, text: &str, version: i32) -> Result<()> {
+    pub fn did_open(&self, uri: &Uri, language_id: &str, text: &str, version: i32) -> Result<()> {
         self.notify(
             "textDocument/didOpen",
             DidOpenTextDocumentParams {
                 text_document: TextDocumentItem {
                     uri: uri.clone(),
-                    language_id: "php".into(),
+                    language_id: language_id.into(),
                     version,
                     text: text.into(),
                 },
@@ -369,7 +367,9 @@ impl LspClient {
     }
 
     fn request(&self, kind: Pending, method: &str, params: Value) -> Result<i64> {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        // Ids are unique across every server, so responses can't be confused.
+        static NEXT_ID: AtomicI64 = AtomicI64::new(1);
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         lock(&self.pending).insert(id, kind);
         self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))?;
         Ok(id)

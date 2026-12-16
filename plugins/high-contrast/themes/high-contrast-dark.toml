@@ -1,0 +1,30 @@
+name = "High Contrast Dark"
+dark = true
+
+[ui]
+background = "#000000"
+panel = "#0a0a0a"
+editor_background = "#000000"
+text = "#ffffff"
+text_muted = "#c0c0c0"
+accent = "#ffd700"
+selection = "#264f78"
+current_line = "#1a1a1a"
+gutter = "#ffffff"
+border = "#6fc3df"
+error = "#ff3b3b"
+warning = "#ffd700"
+
+[syntax]
+keyword = "#ff9ef5"
+function = "#ffd700"
+type = "#4ec9ff"
+variable = "#ffffff"
+property = "#9cdcfe"
+constant = "#ffa64d"
+string = "#7cff7c"
+number = "#b5cea8"
+comment = "#9a9a9a"
+operator = "#ffffff"
+tag = "#4ec9ff"
+namespace = "#ffffff"

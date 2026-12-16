@@ -1,0 +1,30 @@
+name = "High Contrast Light"
+dark = false
+
+[ui]
+background = "#ffffff"
+panel = "#f2f2f2"
+editor_background = "#ffffff"
+text = "#000000"
+text_muted = "#3a3a3a"
+accent = "#0f4a85"
+selection = "#add6ff"
+current_line = "#f0f0f0"
+gutter = "#000000"
+border = "#0f4a85"
+error = "#b5200d"
+warning = "#895503"
+
+[syntax]
+keyword = "#0000c0"
+function = "#5e2cbc"
+type = "#185e73"
+variable = "#000000"
+property = "#001080"
+constant = "#8b2c00"
+string = "#0e6b0e"
+number = "#096d48"
+comment = "#515151"
+operator = "#000000"
+tag = "#800000"
+namespace = "#000000"

@@ -18,6 +18,7 @@ pub struct Settings {
     pub run: RunSettings,
     pub database: DatabaseSettings,
     pub interpreter: InterpreterSettings,
+    pub plugins: PluginSettings,
     /// Overrides of the default key bindings: command id -> shortcut,
     /// e.g. `"palette.open" = "Ctrl+Shift+A"`. An empty string unbinds.
     pub keymap: BTreeMap<String, String>,
@@ -37,6 +38,7 @@ impl Default for Settings {
             run: RunSettings::default(),
             database: DatabaseSettings::default(),
             interpreter: InterpreterSettings::default(),
+            plugins: PluginSettings::default(),
             keymap: BTreeMap::new(),
         }
     }
@@ -327,6 +329,62 @@ pub struct LspSettings {
     pub args: Vec<String>,
     /// Passed verbatim as `initializationOptions` (e.g. licence key, storage path).
     pub initialization_options: Option<toml::Table>,
+    /// Servers for other languages, started when a matching file is opened.
+    pub servers: Vec<LanguageServer>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PluginSettings {
+    /// Plugin folder names that are installed but turned off.
+    pub disabled: Vec<String>,
+}
+
+/// A language server for files other than PHP (JavaScript, TypeScript, CSS…).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LanguageServer {
+    pub name: String,
+    pub command: String,
+    pub args: Vec<String>,
+    /// File extensions it handles, without the dot.
+    pub extensions: Vec<String>,
+    pub initialization_options: Option<toml::Table>,
+    pub enabled: bool,
+}
+
+impl Default for LanguageServer {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            command: String::new(),
+            args: vec!["--stdio".into()],
+            extensions: Vec::new(),
+            initialization_options: None,
+            enabled: true,
+        }
+    }
+}
+
+impl LanguageServer {
+    /// `npm i -g typescript typescript-language-server`
+    pub fn typescript() -> Self {
+        Self {
+            name: "TypeScript".into(),
+            command: "typescript-language-server".into(),
+            extensions: ["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts"]
+                .map(String::from)
+                .to_vec(),
+            ..Self::default()
+        }
+    }
+
+    pub fn handles(&self, path: &std::path::Path) -> bool {
+        path.extension().is_some_and(|e| {
+            let e = e.to_string_lossy();
+            self.extensions.iter().any(|x| x.eq_ignore_ascii_case(&e))
+        })
+    }
 }
 
 impl Default for LspSettings {
@@ -336,6 +394,7 @@ impl Default for LspSettings {
             command: "intelephense".into(),
             args: vec!["--stdio".into()],
             initialization_options: None,
+            servers: vec![LanguageServer::typescript()],
         }
     }
 }

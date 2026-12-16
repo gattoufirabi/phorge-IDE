@@ -1,0 +1,43 @@
+name = "React"
+description = "React snippets (components, hooks, context), npm scripts, Prettier and ESLint, and the TypeScript language server for .jsx / .tsx."
+templates = ["templates.toml"]
+
+# Completion, go to definition, rename… for JS / TS / JSX / TSX.
+# Install once: npm install -g typescript typescript-language-server
+[[language_servers]]
+name = "TypeScript"
+command = "typescript-language-server"
+args = ["--stdio"]
+extensions = ["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts"]
+
+[[commands]]
+id = "dev"
+title = "npm run dev"
+run = "npm run dev"
+
+[[commands]]
+id = "test"
+title = "npm test"
+run = "npm test -- --watchAll=false"
+
+[[commands]]
+id = "prettier"
+title = "Format file with Prettier"
+run = "npx --no-install prettier --stdin-filepath {file}"
+files = "*.{js,jsx,ts,tsx,css,scss,json,md}"
+input = "file"
+output = "replace_file"
+keybinding = "Ctrl+Alt+Shift+P"
+
+[[commands]]
+id = "eslint"
+title = "ESLint: fix file"
+run = "npx --no-install eslint --fix {file}"
+files = "*.{js,jsx,ts,tsx}"
+save_before = true
+output = "reload"
+
+# Uncomment to format JS / TS files with Prettier on every save.
+# [[on_save]]
+# pattern = "*.{js,jsx,ts,tsx}"
+# command = "prettier"

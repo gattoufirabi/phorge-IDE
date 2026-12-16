@@ -55,11 +55,11 @@ impl HighlightKind {
     fn from_capture(name: &str) -> Option<Self> {
         let root = name.split('.').next().unwrap_or(name);
         Some(match root {
-            "keyword" => Self::Keyword,
+            "keyword" | "import" | "charset" | "keyframes" | "media" | "supports" => Self::Keyword,
             "function" | "constructor" => Self::Function,
             "type" => Self::Type,
             "variable" => Self::Variable,
-            "property" => Self::Property,
+            "property" | "attribute" => Self::Property,
             "constant" => Self::Constant,
             "string" | "escape" => Self::String,
             "number" => Self::Number,

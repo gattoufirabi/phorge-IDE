@@ -68,6 +68,7 @@ commands! {
     "view.terminal" => "View: Terminal",
     "view.git" => "View: Git",
     "view.tests" => "View: Tests",
+    "plugins.manage" => "Plugins: Manage Plugins (install themes, React, Next.js…)",
     "plugins.open_folder" => "Plugins: Open Plugins Folder",
     "plugins.reload" => "Plugins: Reload",
     "view.database" => "View: Database",

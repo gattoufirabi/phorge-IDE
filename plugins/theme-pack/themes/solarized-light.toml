@@ -1,0 +1,30 @@
+name = "Solarized Light"
+dark = false
+
+[ui]
+background = "#eee8d5"
+panel = "#eee8d5"
+editor_background = "#fdf6e3"
+text = "#586e75"
+text_muted = "#93a1a1"
+accent = "#268bd2"
+selection = "#e3dcc6"
+current_line = "#f5efdc"
+gutter = "#93a1a1"
+border = "#d9d2c2"
+error = "#dc322f"
+warning = "#b58900"
+
+[syntax]
+keyword = "#859900"
+function = "#268bd2"
+type = "#b58900"
+variable = "#268bd2"
+property = "#268bd2"
+constant = "#cb4b16"
+string = "#2aa198"
+number = "#d33682"
+comment = "#93a1a1"
+operator = "#657b83"
+tag = "#268bd2"
+namespace = "#b58900"

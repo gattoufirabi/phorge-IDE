@@ -167,7 +167,12 @@ struct SnippetSession {
 
 impl OpenDoc {
     pub fn new(doc: Document) -> Self {
-        let syntax = doc.is_php().then(|| SyntaxTree::new_php(&doc.text));
+        let lang = doc
+            .path
+            .as_deref()
+            .and_then(phorge_syntax::Lang::from_path)
+            .or_else(|| doc.is_php().then_some(phorge_syntax::Lang::Php));
+        let syntax = lang.map(|l| SyntaxTree::new(l, &doc.text));
         let mut this = Self {
             doc,
             syntax,

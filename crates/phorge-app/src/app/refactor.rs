@@ -359,7 +359,7 @@ impl PhorgeApp {
             let (line, col) = LineIndex::new(&od.doc.text).byte_to_lsp(&od.doc.text, byte);
             Some((u, line, col))
         });
-        if let (Some(lsp), Some((u, line, col))) = (self.lsp.as_ref().filter(|l| l.ready), target)
+        if let (Some(lsp), Some((u, line, col))) = (active_lsp!(self), target)
             && let Ok(request) = lsp.client.rename(&u, line, col, &new_name)
         {
             self.pending_rename = Some(PendingRename {

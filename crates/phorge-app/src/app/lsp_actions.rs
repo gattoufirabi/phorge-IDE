@@ -35,18 +35,13 @@ impl PhorgeApp {
         let Some(od) = self.docs.get(self.active) else {
             return;
         };
-        let target = od
-            .doc
-            .path
-            .as_ref()
-            .filter(|_| od.doc.is_php())
-            .and_then(|p| uri::from_path(p).ok());
+        let target = od.doc.path.as_ref().and_then(|p| uri::from_path(p).ok());
         let (doc, version) = (od.doc.id, od.doc.version);
         let (tab, spaces) = (
             self.settings.editor.tab_size as u32,
             self.settings.editor.insert_spaces,
         );
-        if let (Some(lsp), Some(u)) = (self.lsp.as_ref().filter(|l| l.ready), target)
+        if let (Some(lsp), Some(u)) = (active_lsp!(self), target)
             && let Ok(request) = lsp.client.formatting(&u, tab, spaces)
         {
             self.pending_format = Some(PendingFormat {
@@ -89,7 +84,7 @@ impl PhorgeApp {
 
     pub(super) fn request_code_actions(&mut self) {
         self.sync_lsp();
-        let Some(lsp) = self.lsp.as_ref().filter(|l| l.ready) else {
+        let Some(lsp) = active_lsp!(self) else {
             return self.notify("Quick fixes need a running language server".into());
         };
         let Some(od) = self.docs.get(self.active) else {
@@ -229,7 +224,7 @@ impl PhorgeApp {
             CodeActionOrCommand::CodeAction(action) => {
                 if action.edit.is_none() && action.command.is_none() && action.data.is_some() {
                     // Lazy action: ask the server to fill in the edit first.
-                    if let Some(lsp) = self.lsp.as_ref() {
+                    if let Some(lsp) = active_lsp!(self) {
                         self.pending_resolve = lsp.client.resolve_code_action(&action).ok();
                     }
                 } else {
@@ -277,7 +272,7 @@ impl PhorgeApp {
 
     fn execute_lsp_command(&mut self, cmd: &phorge_lsp::lsp_types::Command) {
         // The server answers with a `workspace/applyEdit` request if needed.
-        if let Some(lsp) = &self.lsp {
+        if let Some(lsp) = active_lsp!(self) {
             let _ = lsp.client.execute_command(cmd);
         }
     }
@@ -298,7 +293,7 @@ impl PhorgeApp {
         if q.is_empty() {
             return;
         }
-        if let Some(lsp) = self.lsp.as_ref().filter(|l| l.ready) {
+        if let Some(lsp) = active_lsp!(self) {
             self.pending_ws = lsp.client.workspace_symbols(&q).ok();
         }
     }

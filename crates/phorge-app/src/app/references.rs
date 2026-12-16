@@ -41,7 +41,7 @@ impl PhorgeApp {
             running: true,
             ..Default::default()
         });
-        if let (Some(lsp), Some((u, line, col))) = (self.lsp.as_ref().filter(|l| l.ready), target)
+        if let (Some(lsp), Some((u, line, col))) = (active_lsp!(self), target)
             && let Ok(request) = lsp.client.references(&u, line, col)
         {
             self.pending_references = Some(PendingReferences {

@@ -1,13 +1,16 @@
-//! PHP syntax services on top of tree-sitter: incremental parsing,
+//! Syntax services on top of tree-sitter (PHP, JavaScript / TypeScript /
+//! JSX / TSX, CSS, JSON): incremental parsing,
 //! semantic highlighting spans, a structure outline and syntax errors.
 //! These work offline, without a language server.
 
 mod highlight;
+mod lang;
 mod outline;
 mod rename;
 mod template;
 
 pub use highlight::{HighlightKind, HighlightSpan};
+pub use lang::Lang;
 pub use outline::{OutlineItem, OutlineKind};
 pub use template::{TemplateLang, highlight as highlight_template};
 
@@ -27,6 +30,7 @@ pub struct SyntaxTree {
     tree: Option<Tree>,
     text: String,
     highlights: Query,
+    lang: Lang,
 }
 
 impl std::fmt::Debug for SyntaxTree {
@@ -39,20 +43,28 @@ impl std::fmt::Debug for SyntaxTree {
 
 impl SyntaxTree {
     pub fn new_php(text: &str) -> Self {
-        let language: tree_sitter::Language = tree_sitter_php::LANGUAGE_PHP.into();
+        Self::new(Lang::Php, text)
+    }
+
+    pub fn new(lang: Lang, text: &str) -> Self {
+        let (language, query) = lang.grammar();
         let mut parser = Parser::new();
         parser
             .set_language(&language)
-            .expect("tree-sitter-php ABI matches tree-sitter");
-        let highlights = Query::new(&language, tree_sitter_php::HIGHLIGHTS_QUERY)
-            .expect("bundled highlight query is valid");
+            .expect("bundled grammar ABI matches tree-sitter");
+        let highlights = Query::new(&language, &query).expect("bundled highlight query is valid");
         let tree = parser.parse(text, None);
         Self {
             parser,
             tree,
             text: text.to_owned(),
             highlights,
+            lang,
         }
+    }
+
+    pub fn lang(&self) -> Lang {
+        self.lang
     }
 
     /// Re-parses after `new_text` replaced the previous text. Only the
@@ -78,7 +90,11 @@ impl SyntaxTree {
     pub fn outline(&self) -> Vec<OutlineItem> {
         self.tree
             .as_ref()
-            .map(|t| outline::compute(t, &self.text))
+            .map(|t| match self.lang {
+                Lang::Php => outline::compute(t, &self.text),
+                l if l.is_script() => outline::compute_script(t, &self.text),
+                _ => Vec::new(),
+            })
             .unwrap_or_default()
     }
 
@@ -89,6 +105,9 @@ impl SyntaxTree {
         &self,
         byte: usize,
     ) -> Option<(String, Vec<std::ops::Range<usize>>)> {
+        if self.lang != Lang::Php {
+            return None;
+        }
         rename::local_variable_ranges(self.tree.as_ref()?, &self.text, byte)
     }
 
@@ -172,6 +191,59 @@ mod tests {
     use super::*;
 
     const SRC: &str = "<?php\nnamespace App;\n\nclass User {\n    private string $name;\n    public function greet(): string { return \"hi\"; }\n}\n\nfunction helper(int $x) { return $x * 2; }\n";
+
+    #[test]
+    fn script_languages_parse_highlight_and_outline() {
+        let tsx = "import React from 'react';\n\ninterface Props { title: string }\n\nexport default function Page({ title }: Props) {\n  const [n, setN] = useState(0);\n  return <Layout className=\"x\">{title}</Layout>;\n}\n\nexport const Card = ({ a }: { a: number }) => <div>{a}</div>;\nclass Store { count = 0; inc() { this.count++; } }\n";
+        let t = SyntaxTree::new(Lang::Tsx, tsx);
+        assert!(t.errors(5).is_empty(), "{:?}", t.errors(5));
+        let spans = t.highlights();
+        let kind_of = |needle: &str| {
+            let at = tsx.find(needle).unwrap();
+            spans
+                .iter()
+                .find(|s| s.start <= at && at < s.end)
+                .map(|s| s.kind)
+        };
+        assert_eq!(kind_of("import"), Some(HighlightKind::Keyword));
+        assert_eq!(kind_of("'react'"), Some(HighlightKind::String));
+        // Components read as types, HTML elements as tags (upstream queries).
+        assert_eq!(kind_of("Layout"), Some(HighlightKind::Type));
+        assert_eq!(kind_of("div>"), Some(HighlightKind::Tag));
+        assert_eq!(kind_of("className"), Some(HighlightKind::Property));
+        assert_eq!(kind_of("string }"), Some(HighlightKind::Type));
+        let names: Vec<(OutlineKind, String)> =
+            t.outline().into_iter().map(|i| (i.kind, i.name)).collect();
+        assert_eq!(
+            names,
+            vec![
+                (OutlineKind::Interface, "Props".to_owned()),
+                (OutlineKind::Function, "Page".to_owned()),
+                (OutlineKind::Function, "Card".to_owned()),
+                (OutlineKind::Class, "Store".to_owned()),
+            ]
+        );
+        assert_eq!(t.outline()[3].children.len(), 2);
+        let js = SyntaxTree::new(Lang::JavaScript, "const App = () => <main id=\"a\" />;\n");
+        assert!(js.errors(5).is_empty());
+        for (lang, text) in [
+            (Lang::Css, ".a { color: red; }"),
+            (Lang::Json, "{\"a\": [1, true]}"),
+            (Lang::TypeScript, "let x: number = 1;"),
+        ] {
+            let t = SyntaxTree::new(lang, text);
+            assert!(
+                t.errors(5).is_empty() && !t.highlights().is_empty(),
+                "{lang:?}"
+            );
+        }
+        assert_eq!(Lang::from_file_name("page.TSX"), Some(Lang::Tsx));
+        assert_eq!(Lang::from_file_name("a.blade.php"), None);
+        assert_eq!(
+            Lang::language_id(std::path::Path::new("x/Button.jsx")),
+            "javascriptreact"
+        );
+    }
 
     #[test]
     fn highlights_cover_keywords_strings_and_variables() {

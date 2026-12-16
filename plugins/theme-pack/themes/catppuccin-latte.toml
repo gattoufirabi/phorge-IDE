@@ -1,0 +1,30 @@
+name = "Catppuccin Latte"
+dark = false
+
+[ui]
+background = "#e6e9ef"
+panel = "#e6e9ef"
+editor_background = "#eff1f5"
+text = "#4c4f69"
+text_muted = "#8c8fa1"
+accent = "#8839ef"
+selection = "#ccd0da"
+current_line = "#e6e9ef"
+gutter = "#9ca0b0"
+border = "#dce0e8"
+error = "#d20f39"
+warning = "#df8e1d"
+
+[syntax]
+keyword = "#8839ef"
+function = "#1e66f5"
+type = "#df8e1d"
+variable = "#4c4f69"
+property = "#7287fd"
+constant = "#fe640b"
+string = "#40a02b"
+number = "#fe640b"
+comment = "#8c8fa1"
+operator = "#04a5e5"
+tag = "#1e66f5"
+namespace = "#df8e1d"

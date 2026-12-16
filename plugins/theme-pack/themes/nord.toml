@@ -1,0 +1,30 @@
+name = "Nord"
+dark = true
+
+[ui]
+background = "#2e3440"
+panel = "#3b4252"
+editor_background = "#2e3440"
+text = "#d8dee9"
+text_muted = "#616e88"
+accent = "#88c0d0"
+selection = "#434c5ecc"
+current_line = "#3b4252"
+gutter = "#4c566a"
+border = "#3b4252"
+error = "#bf616a"
+warning = "#ebcb8b"
+
+[syntax]
+keyword = "#81a1c1"
+function = "#88c0d0"
+type = "#8fbcbb"
+variable = "#d8dee9"
+property = "#d8dee9"
+constant = "#b48ead"
+string = "#a3be8c"
+number = "#b48ead"
+comment = "#616e88"
+operator = "#81a1c1"
+tag = "#81a1c1"
+namespace = "#8fbcbb"

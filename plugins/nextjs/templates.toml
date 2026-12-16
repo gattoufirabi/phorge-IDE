@@ -1,0 +1,142 @@
+# Next.js (App Router) live templates.
+
+[[template]]
+abbr = "npage"
+description = "Next.js page"
+context = "react,typescript,javascript"
+body = '''
+export default async function ${1:Page}() {
+	return (
+		<main>
+			$0
+		</main>
+	);
+}
+'''
+
+[[template]]
+abbr = "npagep"
+description = "Next.js dynamic page with params"
+context = "react,typescript"
+body = '''
+export default async function ${1:Page}({ params }: { params: Promise<{ ${2:slug}: string }> }) {
+	const { ${2:slug} } = await params;
+	return <main>{${2:slug}}$0</main>;
+}
+'''
+
+[[template]]
+abbr = "nlayout"
+description = "Next.js layout"
+context = "react,typescript"
+body = '''
+export default function ${1:Layout}({ children }: { children: React.ReactNode }) {
+	return (
+		<section>
+			$0{children}
+		</section>
+	);
+}
+'''
+
+[[template]]
+abbr = "nmeta"
+description = "metadata export"
+context = "react,typescript,javascript"
+body = '''
+export const metadata = {
+	title: '${1:Title}',
+	description: '${2:Description}',
+};$0
+'''
+
+[[template]]
+abbr = "ngmeta"
+description = "generateMetadata"
+context = "react,typescript"
+body = '''
+export async function generateMetadata({ params }: { params: Promise<{ ${1:slug}: string }> }) {
+	const { ${1:slug} } = await params;
+	return { title: ${1:slug} };$0
+}
+'''
+
+[[template]]
+abbr = "nget"
+description = "route handler GET"
+context = "typescript,javascript"
+body = '''
+export async function GET(request: Request) {
+	$0
+	return Response.json({ ok: true });
+}
+'''
+
+[[template]]
+abbr = "npost"
+description = "route handler POST"
+context = "typescript,javascript"
+body = '''
+export async function POST(request: Request) {
+	const body = await request.json();
+	$0
+	return Response.json(body, { status: 201 });
+}
+'''
+
+[[template]]
+abbr = "naction"
+description = "server action"
+context = "react,typescript,javascript"
+body = '''
+'use server';
+
+export async function ${1:save}(formData: FormData) {
+	$0
+}
+'''
+
+[[template]]
+abbr = "uclient"
+description = "'use client' directive"
+context = "react,typescript,javascript"
+body = "'use client';\n\n$0"
+
+[[template]]
+abbr = "nloading"
+description = "loading.tsx"
+context = "react,typescript,javascript"
+body = '''
+export default function Loading() {
+	return <p>Loading…</p>;$0
+}
+'''
+
+[[template]]
+abbr = "nerror"
+description = "error.tsx boundary"
+context = "react,typescript,javascript"
+body = '''
+'use client';
+
+export default function Error({ error, reset }: { error: Error; reset: () => void }) {
+	return (
+		<div>
+			<p>{error.message}</p>
+			<button onClick={() => reset()}>Try again</button>$0
+		</div>
+	);
+}
+'''
+
+[[template]]
+abbr = "nlink"
+description = "next/link"
+context = "react,typescript,javascript"
+body = '<Link href="${1:/}">${2:label}</Link>$0'
+
+[[template]]
+abbr = "nimg"
+description = "next/image"
+context = "react,typescript,javascript"
+body = '<Image src="${1:/image.png}" alt="${2}" width={${3:640}} height={${4:480}} />$0'

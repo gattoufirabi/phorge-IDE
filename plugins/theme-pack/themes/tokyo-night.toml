@@ -1,0 +1,30 @@
+name = "Tokyo Night"
+dark = true
+
+[ui]
+background = "#16161e"
+panel = "#16161e"
+editor_background = "#1a1b26"
+text = "#a9b1d6"
+text_muted = "#565f89"
+accent = "#7aa2f7"
+selection = "#33467c"
+current_line = "#1e202e"
+gutter = "#3b4261"
+border = "#101014"
+error = "#f7768e"
+warning = "#e0af68"
+
+[syntax]
+keyword = "#bb9af7"
+function = "#7aa2f7"
+type = "#2ac3de"
+variable = "#c0caf5"
+property = "#7dcfff"
+constant = "#ff9e64"
+string = "#9ece6a"
+number = "#ff9e64"
+comment = "#565f89"
+operator = "#89ddff"
+tag = "#f7768e"
+namespace = "#2ac3de"

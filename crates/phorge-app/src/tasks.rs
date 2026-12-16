@@ -75,8 +75,8 @@ pub fn index_symbols(tx: Sender<TaskEvent>, files: Vec<PathBuf>) {
         let php: Vec<PathBuf> = files
             .into_iter()
             .filter(|p| {
-                p.extension()
-                    .is_some_and(|e| e == "php" || e == "phtml" || e == "inc")
+                phorge_syntax::Lang::from_path(p)
+                    .is_some_and(|l| l == phorge_syntax::Lang::Php || l.is_script())
             })
             .collect();
         let mut symbols = Vec::new();
@@ -85,7 +85,10 @@ pub fn index_symbols(tx: Sender<TaskEvent>, files: Vec<PathBuf>) {
                 continue;
             };
             let text = text.replace("\r\n", "\n");
-            let tree = phorge_syntax::SyntaxTree::new_php(&text);
+            let Some(lang) = phorge_syntax::Lang::from_path(path) else {
+                continue;
+            };
+            let tree = phorge_syntax::SyntaxTree::new(lang, &text);
             let idx = phorge_core::LineIndex::new(&text);
             collect_symbols(&tree.outline(), "", path, &idx, &mut symbols);
         }

@@ -1,0 +1,147 @@
+# React live templates: type the abbreviation, then Tab (or Ctrl+J for the list).
+
+[[template]]
+abbr = "rfc"
+description = "React function component"
+context = "react,javascript,typescript"
+body = '''
+export default function ${1:$TM_FILENAME_BASE}(${2:props}) {
+	return (
+		<div>
+			$0
+		</div>
+	);
+}
+'''
+
+[[template]]
+abbr = "rafce"
+description = "React arrow component, exported"
+context = "react,javascript,typescript"
+body = '''
+const ${1:$TM_FILENAME_BASE} = (${2:props}) => {
+	return (
+		<div>
+			$0
+		</div>
+	);
+};
+
+export default ${1:$TM_FILENAME_BASE};
+'''
+
+[[template]]
+abbr = "rfct"
+description = "React component with typed props (TSX)"
+context = "react,typescript"
+body = '''
+type ${1:$TM_FILENAME_BASE}Props = {
+	${2:title}: ${3:string};
+};
+
+export function ${1:$TM_FILENAME_BASE}({ ${2:title} }: ${1:$TM_FILENAME_BASE}Props) {
+	return <div>{${2:title}}</div>;$0
+}
+'''
+
+[[template]]
+abbr = "us"
+description = "useState"
+context = "react,javascript,typescript"
+body = "const [${1:value}, set${2:Value}] = useState(${3:null});$0"
+
+[[template]]
+abbr = "ue"
+description = "useEffect"
+context = "react,javascript,typescript"
+body = '''
+useEffect(() => {
+	$0
+}, [${1}]);
+'''
+
+[[template]]
+abbr = "uec"
+description = "useEffect with cleanup"
+context = "react,javascript,typescript"
+body = '''
+useEffect(() => {
+	$0
+	return () => {
+		${2}
+	};
+}, [${1}]);
+'''
+
+[[template]]
+abbr = "um"
+description = "useMemo"
+context = "react,javascript,typescript"
+body = "const ${1:memoized} = useMemo(() => ${2:compute()}, [${3}]);$0"
+
+[[template]]
+abbr = "uc"
+description = "useCallback"
+context = "react,javascript,typescript"
+body = '''
+const ${1:handle} = useCallback((${2}) => {
+	$0
+}, [${3}]);
+'''
+
+[[template]]
+abbr = "ur"
+description = "useRef"
+context = "react,javascript,typescript"
+body = "const ${1:ref} = useRef(${2:null});$0"
+
+[[template]]
+abbr = "uctx"
+description = "useContext"
+context = "react,javascript,typescript"
+body = "const ${1:value} = useContext(${2:Context});$0"
+
+[[template]]
+abbr = "cctx"
+description = "createContext with provider and hook"
+context = "react,javascript,typescript"
+body = '''
+const ${1:Theme}Context = createContext(null);
+
+export function ${1:Theme}Provider({ children }) {
+	const [value, setValue] = useState(${2:null});
+	return <${1:Theme}Context.Provider value={{ value, setValue }}>{children}</${1:Theme}Context.Provider>;
+}
+
+export const use${1:Theme} = () => useContext(${1:Theme}Context);$0
+'''
+
+[[template]]
+abbr = "hook"
+description = "custom hook"
+context = "react,javascript,typescript"
+body = '''
+export function use${1:Thing}(${2}) {
+	const [${3:state}, set${4:State}] = useState(${5:null});
+	$0
+	return ${3:state};
+}
+'''
+
+[[template]]
+abbr = "imr"
+description = "import React hooks"
+context = "react,javascript,typescript"
+body = "import { ${1:useState, useEffect} } from 'react';$0"
+
+[[template]]
+abbr = "map"
+description = "map a list to elements"
+context = "react,javascript,typescript"
+body = "{${1:items}.map((${2:item}) => (\n\t<${3:li} key={${2:item}.${4:id}}>$0</${3:li}>\n))}"
+
+[[template]]
+abbr = "cn"
+description = "className"
+context = "react,javascript,typescript"
+body = 'className="$1"$0'

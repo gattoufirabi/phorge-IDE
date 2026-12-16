@@ -8,6 +8,7 @@ pub enum SettingsAction {
     Changed,
     EditFile,
     OpenThemesFolder,
+    ManagePlugins,
 }
 
 pub fn show(
@@ -282,6 +283,51 @@ pub fn show(
                         }
                     });
                     ui.weak("e.g. `intelephense --stdio` or `phpactor language-server`. Restart the server to apply.");
+                    ui.separator();
+                    ui.label("Other languages (started when a matching file is opened)");
+                    let mut remove = None;
+                    for (i, srv) in s.lsp.servers.iter_mut().enumerate() {
+                        egui::Frame::group(ui.style()).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.checkbox(&mut srv.enabled, "");
+                                ui.add(egui::TextEdit::singleline(&mut srv.name).desired_width(110.0).hint_text("name"));
+                                ui.add(egui::TextEdit::singleline(&mut srv.command).desired_width(200.0).hint_text("command"));
+                                if ui.small_button("✕").clicked() {
+                                    remove = Some(i);
+                                }
+                            });
+                            let mut args = srv.args.join(" ");
+                            let mut exts = srv.extensions.join(", ");
+                            ui.horizontal(|ui| {
+                                ui.label("Args");
+                                if ui.add(egui::TextEdit::singleline(&mut args).desired_width(110.0)).changed() {
+                                    srv.args = args.split_whitespace().map(String::from).collect();
+                                }
+                                ui.label("Extensions");
+                                if ui.text_edit_singleline(&mut exts).changed() {
+                                    srv.extensions = exts.split(',').map(|e| e.trim().trim_start_matches('.').to_owned()).filter(|e| !e.is_empty()).collect();
+                                }
+                            });
+                        });
+                    }
+                    if let Some(i) = remove {
+                        s.lsp.servers.remove(i);
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("+ Add server").clicked() {
+                            s.lsp.servers.push(phorge_config::LanguageServer::default());
+                        }
+                        if !s.lsp.servers.iter().any(|x| x.name == "TypeScript") && ui.button("+ TypeScript").clicked() {
+                            s.lsp.servers.push(phorge_config::LanguageServer::typescript());
+                        }
+                    });
+                    ui.weak("TypeScript / JavaScript / React: npm install -g typescript typescript-language-server");
+                });
+                section(ui, "Plugins", |ui| {
+                    ui.label("Themes, React and Next.js support, and more ship as plugins.");
+                    if ui.button("Manage plugins…").clicked() {
+                        action = SettingsAction::ManagePlugins;
+                    }
                 });
                 section(ui, "Project", |ui| {
                     let mut ex = s.project.excluded_dirs.join(", ");

@@ -6,7 +6,8 @@
 //! [[template]]
 //! abbr = "dd"
 //! description = "dump and die"
-//! context = "php"      # php, blade, twig, html or any
+//! context = "php"      # php, blade, twig, html, javascript, typescript,
+//!                      # react (.jsx/.tsx), css, or any; several: "react,typescript"
 //! body = "dd(${1:\$var});$0"
 //! ```
 
@@ -287,18 +288,23 @@ pub fn builtin_templates() -> Vec<Template> {
 /// with the same abbreviation and context.
 pub fn load_templates(path: &Path) -> (Vec<Template>, Option<String>) {
     let mut all = builtin_templates();
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return (all, None);
-    };
+    let err = extend_templates(&mut all, path);
+    (all, err)
+}
+
+/// Adds a template file's templates (a missing file adds nothing); later
+/// ones replace earlier ones with the same abbreviation and context.
+pub fn extend_templates(all: &mut Vec<Template>, path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
     match toml::from_str::<TemplateFile>(&text) {
         Ok(f) => {
             for t in f.template {
                 all.retain(|b| !(b.abbr == t.abbr && b.context == t.context));
                 all.push(t);
             }
-            (all, None)
+            None
         }
-        Err(e) => (all, Some(format!("{}: {e}", path.display()))),
+        Err(e) => Some(format!("{}: {e}", path.display())),
     }
 }
 

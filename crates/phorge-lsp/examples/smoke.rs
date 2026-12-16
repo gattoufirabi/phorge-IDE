@@ -25,7 +25,7 @@ fn main() -> anyhow::Result<()> {
         match ev {
             LspEvent::Ready { server_name } => {
                 println!("ready: {server_name}");
-                client.did_open(&u, &text, 1)?;
+                client.did_open(&u, "php", &text, 1)?;
                 std::thread::sleep(Duration::from_secs(3)); // let it index
                 client.completion(&u, line, col)?;
                 client.definition(&u, line, col.saturating_sub(1))?;

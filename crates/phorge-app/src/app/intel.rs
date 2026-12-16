@@ -40,7 +40,7 @@ impl PhorgeApp {
             .and_then(|od| super::refactor::symbol_at(&od.doc.text, od.cursor_byte()))
             .map(|(_, s)| s)
             .unwrap_or_default();
-        match self.lsp.as_ref().filter(|l| l.ready) {
+        match active_lsp!(self) {
             Some(lsp) => {
                 self.pending_definition = lsp.client.implementation(&u, line, col).ok();
                 self.intel.implementation = Some(symbol);
@@ -60,7 +60,7 @@ impl PhorgeApp {
             return;
         };
         let key = (od.doc.id, od.doc.version, od.cursor_byte());
-        if let Some(lsp) = self.lsp.as_ref().filter(|l| l.ready)
+        if let Some(lsp) = active_lsp!(self)
             && let Ok(id) = lsp.client.signature_help(&u, line, col)
         {
             self.intel.pending_signature = Some((id, key.0));
@@ -197,7 +197,11 @@ impl PhorgeApp {
         if now - changed.1 < 0.4 {
             return;
         }
-        let Some(path) = od.doc.path.as_ref().filter(|_| od.doc.is_php()) else {
+        let Some(path) = od.doc.path.as_ref().filter(|_| {
+            od.syntax().is_some_and(|s| {
+                s.lang() != phorge_syntax::Lang::Json && s.lang() != phorge_syntax::Lang::Css
+            })
+        }) else {
             return;
         };
         let Ok(u) = phorge_lsp::uri::from_path(path) else {
@@ -205,7 +209,7 @@ impl PhorgeApp {
         };
         let lines = od.doc.text.matches('\n').count() as u32 + 1;
         self.sync_lsp();
-        if let Some(lsp) = self.lsp.as_ref().filter(|l| l.ready)
+        if let Some(lsp) = active_lsp!(self)
             && let Ok(req) = lsp.client.inlay_hints(&u, 0, lines)
         {
             self.intel.pending_inlay = Some((req, id, version));

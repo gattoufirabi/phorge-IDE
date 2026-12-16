@@ -9,7 +9,8 @@ use phorge_lsp::lsp_types::{CompletionItem, CompletionItemKind, InsertTextFormat
 
 use super::{Completion, PhorgeApp};
 
-/// The template context of a document: php, blade, twig, html or text.
+/// The template context of a document: php, blade, twig, html, react,
+/// javascript, typescript, css or text.
 pub(super) fn context_of(doc: &Document) -> &'static str {
     let name = doc
         .path
@@ -25,6 +26,14 @@ pub(super) fn context_of(doc: &Document) -> &'static str {
         "html"
     } else if doc.is_php() {
         "php"
+    } else if name.ends_with(".jsx") || name.ends_with(".tsx") {
+        "react"
+    } else if [".js", ".mjs", ".cjs"].iter().any(|e| name.ends_with(e)) {
+        "javascript"
+    } else if [".ts", ".mts", ".cts"].iter().any(|e| name.ends_with(e)) {
+        "typescript"
+    } else if name.ends_with(".css") || name.ends_with(".scss") {
+        "css"
     } else {
         "text"
     }
