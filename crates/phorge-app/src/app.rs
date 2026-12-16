@@ -1962,202 +1962,274 @@ impl PhorgeApp {
         }
     }
 
-    /// The File / Edit / … menus; returns the chosen command id.
+    /// The main menus, grouped with separators and submenus; returns the
+    /// chosen command id.
     pub(super) fn menus(&mut self, ui: &mut egui::Ui) -> Option<String> {
-        let mut cmd: Option<&'static str> = None;
-        let mut plugin_cmd: Option<String> = None;
-        let mut run_config: Option<String> = None;
-        {
-            {
-                let mut item = |ui: &mut egui::Ui, id: &'static str| {
-                    let sc = self
-                        .keymap
-                        .shortcut_for(id)
-                        .map(ToString::to_string)
-                        .unwrap_or_default();
-                    let label = commands::label(id);
-                    let label = label.split_once(": ").map_or(label, |(_, l)| l);
-                    if ui.add(egui::Button::new(label).shortcut_text(sc)).clicked() {
-                        cmd = Some(id);
-                        ui.close();
-                    }
-                };
-                ui.menu_button("File", |ui| {
-                    for id in [
-                        "file.new",
-                        "file.open",
-                        "project.open",
-                        "file.save",
-                        "file.save_as",
-                        "file.save_all",
-                        "file.close",
-                        "project.close",
-                        "app.quit",
-                    ] {
-                        item(ui, id);
-                    }
-                });
-                ui.menu_button("Edit", |ui| {
-                    for id in [
-                        "find.open",
-                        "find.replace",
-                        "find.next",
-                        "find.prev",
-                        "refactor.rename",
-                        "navigate.references",
-                        "editor.code_actions",
-                        "editor.format",
-                        "editor.complete",
-                        "editor.parameter_info",
-                        "editor.insert_template",
-                        "editor.undo",
-                        "editor.redo",
-                        "editor.duplicate_line",
-                        "editor.delete_line",
-                        "editor.move_line_up",
-                        "editor.move_line_down",
-                        "editor.fold",
-                        "editor.unfold",
-                        "editor.fold_all",
-                        "editor.unfold_all",
-                        "editor.add_caret_above",
-                        "editor.add_caret_below",
-                        "editor.select_next_occurrence",
-                        "editor.select_all_occurrences",
-                        "editor.toggle_comment",
-                        "search.in_files",
-                    ] {
-                        item(ui, id);
-                    }
-                });
-                ui.menu_button("Navigate", |ui| {
-                    for id in [
-                        "navigate.file",
-                        "navigate.symbol",
-                        "navigate.line",
-                        "navigate.workspace_symbol",
-                        "navigate.recent",
-                        "navigate.back",
-                        "navigate.forward",
-                        "navigate.definition",
-                        "navigate.implementation",
-                        "editor.hover",
-                    ] {
-                        item(ui, id);
-                    }
-                });
-                ui.menu_button("View", |ui| {
-                    for id in [
-                        "palette.open",
-                        "view.project_panel",
-                        "view.structure_panel",
-                        "view.bottom_panel",
-                        "view.word_wrap",
-                        "view.terminal",
-                        "view.git",
-                        "view.framework",
-                        "view.database",
-                        "view.tests",
-                        "view.composer",
-                        "view.debug",
-                        "git.commit",
-                        "git.blame",
-                        "git.next_conflict",
-                        "git.accept_ours",
-                        "git.accept_theirs",
-                        "git.accept_both",
-                        "git.log",
-                        "git.pull",
-                        "git.push",
-                        "view.status_bar",
-                        "view.menu_bar",
-                        "view.zoom_in",
-                        "view.zoom_out",
-                        "view.zoom_reset",
-                    ] {
-                        item(ui, id);
-                    }
-                });
-                ui.menu_button("Run", |ui| {
-                    for id in [
-                        "php.run",
-                        "debug.file",
-                        "test.run_all",
-                        "test.run_file",
-                        "test.run_with_coverage",
-                        "view.coverage",
-                        "run.last_configuration",
-                        "test.run_at_cursor",
-                        "test.rerun_failed",
-                        "composer.install",
-                        "composer.update",
-                        "composer.dump_autoload",
-                        "debug.listen",
-                        "debug.toggle_breakpoint",
-                        "debug.edit_breakpoint",
-                        "debug.add_watch",
-                        "debug.resume",
-                        "debug.step_over",
-                        "debug.step_into",
-                        "debug.step_out",
-                        "debug.stop",
-                        "php.lint",
-                        "php.analyse",
-                        "interpreter.check",
-                        "lsp.restart",
-                    ] {
-                        item(ui, id);
-                    }
-                    let configs = self.run_config_commands();
-                    if !configs.is_empty() {
-                        ui.separator();
-                        for (id, label) in configs {
-                            if ui.button(label).clicked() {
-                                run_config = Some(id);
-                                ui.close();
-                            }
+        use MenuEntry::{Item, Sep, Sub};
+        let file = [
+            Item("file.new"),
+            Item("file.open"),
+            Item("project.open"),
+            Sep,
+            Item("file.save"),
+            Item("file.save_as"),
+            Item("file.save_all"),
+            Sep,
+            Item("file.close"),
+            Item("project.close"),
+            Sep,
+            Item("app.quit"),
+        ];
+        let edit = [
+            Item("editor.undo"),
+            Item("editor.redo"),
+            Sep,
+            Item("find.open"),
+            Item("find.replace"),
+            Item("search.in_files"),
+            Sep,
+            Sub(
+                "Lines",
+                &[
+                    Item("editor.duplicate_line"),
+                    Item("editor.delete_line"),
+                    Item("editor.move_line_up"),
+                    Item("editor.move_line_down"),
+                    Sep,
+                    Item("editor.toggle_comment"),
+                ],
+            ),
+            Sub(
+                "Carets",
+                &[
+                    Item("editor.add_caret_above"),
+                    Item("editor.add_caret_below"),
+                    Sep,
+                    Item("editor.select_next_occurrence"),
+                    Item("editor.select_all_occurrences"),
+                ],
+            ),
+            Sub(
+                "Folding",
+                &[
+                    Item("editor.fold"),
+                    Item("editor.unfold"),
+                    Sep,
+                    Item("editor.fold_all"),
+                    Item("editor.unfold_all"),
+                ],
+            ),
+            Sub("Find", &[Item("find.next"), Item("find.prev")]),
+        ];
+        let code = [
+            Item("editor.complete"),
+            Item("editor.parameter_info"),
+            Item("editor.hover"),
+            Item("editor.insert_template"),
+            Sep,
+            Item("editor.code_actions"),
+            Item("editor.format"),
+            Item("refactor.rename"),
+            Sep,
+            Item("php.lint"),
+            Item("php.analyse"),
+        ];
+        let navigate = [
+            Item("navigate.file"),
+            Item("navigate.symbol"),
+            Item("navigate.workspace_symbol"),
+            Item("navigate.line"),
+            Item("navigate.recent"),
+            Sep,
+            Item("navigate.definition"),
+            Item("navigate.implementation"),
+            Item("navigate.references"),
+            Sep,
+            Item("navigate.back"),
+            Item("navigate.forward"),
+        ];
+        let view = [
+            Item("palette.open"),
+            Sep,
+            Sub(
+                "Tool Windows",
+                &[
+                    Item("view.project_panel"),
+                    Item("view.structure_panel"),
+                    Item("view.bottom_panel"),
+                    Sep,
+                    Item("view.terminal"),
+                    Item("view.git"),
+                    Item("view.tests"),
+                    Item("view.debug"),
+                    Item("view.database"),
+                    Item("view.composer"),
+                    Item("view.framework"),
+                ],
+            ),
+            Sub(
+                "Appearance",
+                &[
+                    Item("view.menu_bar"),
+                    Item("view.status_bar"),
+                    Item("view.word_wrap"),
+                    Sep,
+                    Item("view.zoom_in"),
+                    Item("view.zoom_out"),
+                    Item("view.zoom_reset"),
+                ],
+            ),
+            Sep,
+            Item("view.coverage"),
+        ];
+        let run = [
+            Item("php.run"),
+            Item("debug.file"),
+            Item("run.last_configuration"),
+            Sep,
+            Sub(
+                "Tests",
+                &[
+                    Item("test.run_all"),
+                    Item("test.run_file"),
+                    Item("test.run_at_cursor"),
+                    Item("test.rerun_failed"),
+                    Sep,
+                    Item("test.run_with_coverage"),
+                ],
+            ),
+            Sub(
+                "Debugger",
+                &[
+                    Item("debug.listen"),
+                    Sep,
+                    Item("debug.resume"),
+                    Item("debug.step_over"),
+                    Item("debug.step_into"),
+                    Item("debug.step_out"),
+                    Item("debug.stop"),
+                    Sep,
+                    Item("debug.toggle_breakpoint"),
+                    Item("debug.edit_breakpoint"),
+                    Item("debug.add_watch"),
+                ],
+            ),
+            Sub(
+                "Composer",
+                &[
+                    Item("composer.install"),
+                    Item("composer.update"),
+                    Item("composer.dump_autoload"),
+                ],
+            ),
+            Sep,
+            Item("interpreter.check"),
+            Item("lsp.restart"),
+        ];
+        let git = [
+            Item("git.commit"),
+            Item("git.pull"),
+            Item("git.push"),
+            Sep,
+            Item("git.log"),
+            Item("git.blame"),
+            Sep,
+            Sub(
+                "Merge Conflicts",
+                &[
+                    Item("git.next_conflict"),
+                    Sep,
+                    Item("git.accept_ours"),
+                    Item("git.accept_theirs"),
+                    Item("git.accept_both"),
+                ],
+            ),
+        ];
+        let settings = [
+            Item("settings.open"),
+            Item("plugins.manage"),
+            Sep,
+            Item("settings.edit_file"),
+            Item("settings.open_themes"),
+            Item("settings.reload"),
+        ];
+
+        let mut chosen: Option<String> = None;
+        let keymap = &self.keymap;
+        for (title, entries) in [
+            ("File", &file[..]),
+            ("Edit", &edit[..]),
+            ("Code", &code[..]),
+            ("Navigate", &navigate[..]),
+            ("View", &view[..]),
+        ] {
+            ui.menu_button(title, |ui| draw_menu(ui, entries, keymap, &mut chosen));
+        }
+        let configs = self.run_config_commands();
+        ui.menu_button("Run", |ui| {
+            draw_menu(ui, &run[..3], keymap, &mut chosen);
+            if !configs.is_empty() {
+                ui.menu_button("Configurations", |ui| {
+                    for (id, label) in &configs {
+                        if ui.button(label.trim_start_matches("Run: ")).clicked() {
+                            chosen = Some(id.clone());
+                            ui.close();
                         }
-                    }
-                });
-                ui.menu_button("Plugins", |ui| {
-                    let mut chosen = None;
-                    let cmds = self.plugin_commands();
-                    if cmds.is_empty() {
-                        ui.weak("No plugins installed");
-                    }
-                    for (id, label) in cmds {
-                        let sc = self
-                            .keymap
-                            .shortcut_for(&id)
-                            .map(ToString::to_string)
-                            .unwrap_or_default();
-                        if ui.add(egui::Button::new(label).shortcut_text(sc)).clicked() {
-                            chosen = Some(id);
-                        }
-                    }
-                    ui.separator();
-                    for id in ["plugins.manage", "plugins.open_folder", "plugins.reload"] {
-                        if ui.button(commands::label(id)).clicked() {
-                            chosen = Some(id.to_owned());
-                        }
-                    }
-                    if let Some(id) = chosen {
-                        plugin_cmd = Some(id);
-                    }
-                });
-                ui.menu_button("Settings", |ui| {
-                    for id in [
-                        "settings.open",
-                        "settings.edit_file",
-                        "settings.open_themes",
-                        "settings.reload",
-                    ] {
-                        item(ui, id);
                     }
                 });
             }
-        }
-        cmd.map(str::to_owned).or(run_config).or(plugin_cmd)
+            draw_menu(ui, &run[3..], keymap, &mut chosen);
+        });
+        ui.menu_button("Git", |ui| draw_menu(ui, &git, keymap, &mut chosen));
+        // Plugin commands, one submenu per plugin.
+        let plugins: Vec<(String, Vec<(String, String)>)> = self
+            .plugins
+            .iter()
+            .filter(|p| !p.manifest.commands.is_empty())
+            .map(|p| {
+                let cmds = p
+                    .manifest
+                    .commands
+                    .iter()
+                    .map(|c| (p.command_id(c), c.title.clone()))
+                    .collect();
+                (p.manifest.name.clone(), cmds)
+            })
+            .collect();
+        ui.menu_button("Plugins", |ui| {
+            if plugins.is_empty() {
+                ui.weak("No plugin commands");
+            }
+            for (name, cmds) in &plugins {
+                ui.menu_button(name, |ui| {
+                    for (id, title) in cmds {
+                        let sc = keymap
+                            .shortcut_for(id)
+                            .map(ToString::to_string)
+                            .unwrap_or_default();
+                        if ui.add(egui::Button::new(title).shortcut_text(sc)).clicked() {
+                            chosen = Some(id.clone());
+                            ui.close();
+                        }
+                    }
+                });
+            }
+            ui.separator();
+            draw_menu(
+                ui,
+                &[
+                    Item("plugins.manage"),
+                    Item("plugins.open_folder"),
+                    Item("plugins.reload"),
+                ],
+                keymap,
+                &mut chosen,
+            );
+        });
+        ui.menu_button("Settings", |ui| {
+            draw_menu(ui, &settings, keymap, &mut chosen)
+        });
+        chosen
     }
 
     fn status_bar(&mut self, ctx: &Context) {
@@ -2878,6 +2950,45 @@ pub(crate) fn strip_unc(p: PathBuf) -> PathBuf {
     let s = p.to_string_lossy();
     s.strip_prefix(r"\\?\")
         .map_or_else(|| p.clone(), PathBuf::from)
+}
+
+/// One line of a menu.
+#[derive(Clone, Copy)]
+pub(super) enum MenuEntry {
+    Item(&'static str),
+    Sep,
+    Sub(&'static str, &'static [MenuEntry]),
+}
+
+/// Draws menu entries (submenus nest); a click stores the command id.
+fn draw_menu(
+    ui: &mut egui::Ui,
+    entries: &[MenuEntry],
+    keymap: &Keymap,
+    chosen: &mut Option<String>,
+) {
+    for e in entries {
+        match *e {
+            MenuEntry::Item(id) => {
+                let sc = keymap
+                    .shortcut_for(id)
+                    .map(ToString::to_string)
+                    .unwrap_or_default();
+                let label = commands::label(id);
+                let label = label.split_once(": ").map_or(label, |(_, l)| l);
+                if ui.add(egui::Button::new(label).shortcut_text(sc)).clicked() {
+                    *chosen = Some(id.to_owned());
+                    ui.close();
+                }
+            }
+            MenuEntry::Sep => {
+                ui.separator();
+            }
+            MenuEntry::Sub(title, sub) => {
+                ui.menu_button(title, |ui| draw_menu(ui, sub, keymap, chosen));
+            }
+        }
+    }
 }
 
 fn open_in_file_manager(dir: &Path) {
