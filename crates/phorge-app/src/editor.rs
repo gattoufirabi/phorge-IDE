@@ -62,6 +62,8 @@ pub struct EditorStyle<'a> {
     pub exec_line: Option<usize>,
     /// Lines changed since the last commit (1-based).
     pub git_marks: Option<&'a std::collections::HashMap<usize, LineChange>>,
+    /// Git blame label per line (0-based), shown in the gutter.
+    pub blame: Option<&'a [String]>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1534,6 +1536,10 @@ impl OpenDoc {
         } else {
             char_w * 3.0
         };
+        let blame_w = style.blame.map_or(0.0, |b| {
+            (b.iter().map(|l| l.chars().count()).max().unwrap_or(0) as f32 + 1.0) * char_w
+        });
+        let gutter_w = gutter_w + blame_w;
         let text_left = gutter_w + 8.0;
         self.wrap_cols = if settings.word_wrap {
             (((ui.available_width() - text_left - 20.0) / char_w).floor() as usize).max(20)
@@ -1866,6 +1872,15 @@ impl OpenDoc {
                         } else {
                             c32(colors.gutter)
                         },
+                    );
+                }
+                if let Some(label) = style.blame.and_then(|b| b.get(line)) {
+                    painter.text(
+                        pos2(gx + char_w * 1.8, y),
+                        Align2::LEFT_TOP,
+                        label,
+                        font.clone(),
+                        muted,
                     );
                 }
                 if self.folds.iter().any(|f| f.first == line) {

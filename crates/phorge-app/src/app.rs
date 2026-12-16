@@ -118,6 +118,13 @@ pub struct PhorgeApp {
     nav_pos: usize,
     /// Recently active files, most recent first.
     recent: Vec<PathBuf>,
+    /// Gutter change marks of the active document: (doc, version, base length, marks).
+    git_marks: Option<(
+        DocumentId,
+        i32,
+        usize,
+        HashMap<usize, crate::editor::LineChange>,
+    )>,
     composer_scripts: Option<Vec<String>>,
 }
 
@@ -192,6 +199,7 @@ impl PhorgeApp {
             nav: Vec::new(),
             nav_pos: 0,
             recent: Vec::new(),
+            git_marks: None,
             composer_scripts: None,
         };
         app.reload_config_dependents(&cc.egui_ctx);
@@ -305,6 +313,8 @@ impl PhorgeApp {
         tasks::index_symbols(self.tasks_tx.clone(), tree.files.clone());
         self.project = Some(Project { root, tree });
         self.start_lsp();
+        self.git = GitState::default();
+        self.git_action(GitAction::Refresh);
     }
 
     fn refresh_project(&mut self) {
@@ -1155,16 +1165,66 @@ impl PhorgeApp {
         }
     }
 
+    /// Requests the committed text of the active file and recomputes its
+    /// gutter marks when the text changed.
+    fn update_git_marks(&mut self) {
+        let Some(od) = self.docs.get(self.active) else {
+            return;
+        };
+        let Some(path) = od.doc.path.clone() else {
+            return;
+        };
+        if self.git.not_repo || self.project.is_none() {
+            self.git_marks = None;
+            return;
+        }
+        // Blame labels only make sense for the saved file.
+        if od.doc.is_dirty() {
+            self.git.blame.remove(&path);
+        }
+        let Some(base) = self.git.bases.get(&path) else {
+            self.git_marks = None;
+            if self.git.requested.insert(path.display().to_string()) {
+                self.git_action(GitAction::Base(path));
+            }
+            return;
+        };
+        let Some(base) = base else {
+            self.git_marks = None; // untracked
+            return;
+        };
+        let (id, version) = (od.doc.id, od.doc.version);
+        if self
+            .git_marks
+            .as_ref()
+            .is_some_and(|m| m.0 == id && m.1 == version && m.2 == base.len())
+        {
+            return;
+        }
+        let marks = crate::git::line_changes(base, &od.doc.text);
+        self.git_marks = Some((id, version, base.len(), marks));
+    }
+
     fn git_action(&mut self, action: GitAction) {
         let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
             return;
         };
         if let GitAction::Open(rel) = &action {
-            let path = root.join(rel);
+            let path = self.git.top.clone().unwrap_or(root).join(rel);
             self.open_file(&path);
             return;
         }
-        self.git.busy = true;
+        if !matches!(
+            action,
+            GitAction::Base(_)
+                | GitAction::Blame(_)
+                | GitAction::Log
+                | GitAction::Branches
+                | GitAction::Show(_)
+                | GitAction::Diff(..)
+        ) {
+            self.git.busy = true;
+        }
         crate::git::run(
             &self.tasks_tx,
             root,
@@ -1347,6 +1407,23 @@ impl PhorgeApp {
             "composer.dump_autoload" => self.composer(&["dump-autoload"]),
             "view.debug" => self.show_tab(BottomTab::Debug),
             "git.refresh" => self.git_action(GitAction::Refresh),
+            "git.pull" => self.git_action(GitAction::Pull),
+            "git.push" => self.git_action(GitAction::Push),
+            "git.fetch" => self.git_action(GitAction::Fetch),
+            "git.log" => {
+                self.git.view = crate::git::GitView::Log;
+                self.git.log.clear();
+                self.git.requested.remove("log");
+                self.settings.ui.show_bottom_panel = true;
+                self.bottom_tab = BottomTab::Git;
+            }
+            "git.blame" => {
+                if let Some(p) = self.docs.get(self.active).and_then(|d| d.doc.path.clone()) {
+                    if self.git.blame.remove(&p).is_none() {
+                        self.git_action(GitAction::Blame(p));
+                    }
+                }
+            }
             "git.commit" => {
                 self.show_tab(BottomTab::Git);
                 self.git.focus_message = true;
@@ -1414,7 +1491,12 @@ impl PhorgeApp {
         let events: Vec<TaskEvent> = self.tasks_rx.try_iter().collect();
         for ev in events {
             match ev {
-                TaskEvent::Git(r) => self.git.apply(r),
+                TaskEvent::Git(r) => {
+                    if let crate::git::GitResult::Base { path, .. } = &r {
+                        self.git.requested.remove(&path.display().to_string());
+                    }
+                    self.git.apply(r);
+                }
                 TaskEvent::SymbolsIndexed { files, symbols } => {
                     let files: std::collections::HashSet<PathBuf> = files.into_iter().collect();
                     self.symbol_index.retain(|s| !files.contains(&s.path));
@@ -1617,6 +1699,10 @@ impl PhorgeApp {
                         "view.composer",
                         "view.debug",
                         "git.commit",
+                        "git.blame",
+                        "git.log",
+                        "git.pull",
+                        "git.push",
                         "view.status_bar",
                         "view.menu_bar",
                         "view.zoom_in",
@@ -1709,6 +1795,17 @@ impl PhorgeApp {
             ui.horizontal(|ui| {
                 if let Some(p) = &self.project {
                     ui.label(RichText::new(p.root.display().to_string()).small());
+                    ui.separator();
+                }
+                if !self.git.branch.is_empty() && !self.git.not_repo {
+                    let r = ui.add(
+                        egui::Label::new(RichText::new(format!("⎇ {}", self.git.branch)).small())
+                            .sense(egui::Sense::click()),
+                    );
+                    if r.on_hover_text("Git panel (Alt+9)").clicked() {
+                        self.settings.ui.show_bottom_panel = true;
+                        self.bottom_tab = BottomTab::Git;
+                    }
                     ui.separator();
                 }
                 let lsp_color = if self.lsp.as_ref().is_some_and(|l| l.ready) {
@@ -2004,6 +2101,11 @@ impl PhorgeApp {
             self.update_find_hits();
             self.find_bar_ui(ui);
             let path = self.docs.get(self.active).and_then(|d| d.doc.path.clone());
+            self.update_git_marks();
+            let blame = path
+                .as_ref()
+                .and_then(|p| self.git.blame.get(p))
+                .map(Vec::as_slice);
             let exec_line = self
                 .debug
                 .exec
@@ -2015,7 +2117,8 @@ impl PhorgeApp {
                 settings: &self.settings.editor,
                 breakpoints: path.as_ref().and_then(|p| self.debug.breakpoints.get(p)),
                 exec_line,
-                git_marks: None,
+                git_marks: self.git_marks.as_ref().map(|m| &m.3),
+                blame,
             };
             if let Some(od) = self.docs.get_mut(self.active) {
                 let out = od.show(ui, &style, popup_open);

@@ -1,6 +1,8 @@
-//! Git panel: status, diffs, staging and commits, through the `git` CLI
-//! (the same approach VS Code uses), run on background threads.
+//! Git integration through the `git` CLI (the same approach VS Code uses),
+//! run on background threads: status, diffs, staging, commits, branches,
+//! pull/push, history, blame, and the base text behind gutter change marks.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
@@ -8,7 +10,12 @@ use std::thread;
 use crossbeam_channel::Sender;
 use egui::{Color32, RichText, ScrollArea, Ui};
 
+use crate::editor::LineChange;
 use crate::tasks::{TaskEvent, no_window};
+
+const GREEN: Color32 = Color32::from_rgb(0x6a, 0xb0, 0x4c);
+const RED: Color32 = Color32::from_rgb(0xd0, 0x5c, 0x5c);
+const BLUE: Color32 = Color32::from_rgb(0x5c, 0x9c, 0xd0);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitFile {
@@ -29,9 +36,18 @@ impl GitFile {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Commit {
+    pub hash: String,
+    pub author: String,
+    pub when: String,
+    pub subject: String,
+}
+
 #[derive(Debug, Clone)]
 pub enum GitResult {
     Status {
+        top: PathBuf,
         branch: String,
         files: Vec<GitFile>,
     },
@@ -41,6 +57,22 @@ pub enum GitResult {
         staged: bool,
         text: String,
     },
+    Branches(Vec<String>),
+    Log(Vec<Commit>),
+    Show {
+        hash: String,
+        text: String,
+    },
+    /// The committed text of a file (`None`: untracked or not in a repo).
+    Base {
+        path: PathBuf,
+        text: Option<String>,
+    },
+    /// One label per line of the file.
+    Blame {
+        path: PathBuf,
+        lines: Vec<String>,
+    },
     /// A command finished (stage, commit…): message, and whether it failed.
     Done {
         message: String,
@@ -48,9 +80,18 @@ pub enum GitResult {
     },
 }
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub enum GitView {
+    #[default]
+    Changes,
+    Log,
+}
+
 #[derive(Default)]
 pub struct GitState {
+    pub top: Option<PathBuf>,
     pub branch: String,
+    pub branches: Vec<String>,
     pub files: Vec<GitFile>,
     pub not_repo: bool,
     pub loaded: bool,
@@ -59,6 +100,16 @@ pub struct GitState {
     pub busy: bool,
     pub status_line: String,
     pub focus_message: bool,
+    pub view: GitView,
+    pub log: Vec<Commit>,
+    pub shown: Option<(String, String)>,
+    pub new_branch: String,
+    /// Committed text per file, for gutter marks.
+    pub bases: HashMap<PathBuf, Option<String>>,
+    /// Blame labels per file, with the document version they belong to.
+    pub blame: HashMap<PathBuf, Vec<String>>,
+    /// Requests in flight (so a frame does not ask twice).
+    pub requested: std::collections::HashSet<String>,
 }
 
 /// What the user asked for in the panel this frame.
@@ -71,12 +122,22 @@ pub enum GitAction {
     UnstageAll,
     Commit,
     Open(String),
+    Branches,
+    Checkout(String),
+    CreateBranch(String),
+    Pull,
+    Push,
+    Fetch,
+    Log,
+    Show(String),
+    Base(PathBuf),
+    Blame(PathBuf),
 }
 
-fn git(root: &Path, args: &[&str]) -> Result<String, String> {
+fn git(cwd: &Path, args: &[&str]) -> Result<String, String> {
     let mut cmd = Command::new("git");
     cmd.args(args)
-        .current_dir(root)
+        .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -116,7 +177,92 @@ pub fn parse_status(out: &str) -> (String, Vec<GitFile>) {
     (branch, files)
 }
 
-/// Runs `op` on a background thread, then refreshes the status.
+/// Parses `git log --pretty=format:%h%x1f%an%x1f%ar%x1f%s`.
+pub fn parse_log(out: &str) -> Vec<Commit> {
+    out.lines()
+        .filter_map(|l| {
+            let mut f = l.split('\x1f');
+            Some(Commit {
+                hash: f.next()?.to_owned(),
+                author: f.next()?.to_owned(),
+                when: f.next()?.to_owned(),
+                subject: f.next().unwrap_or("").to_owned(),
+            })
+        })
+        .collect()
+}
+
+/// Parses `git blame --line-porcelain` into one label per line.
+pub fn parse_blame(out: &str) -> Vec<String> {
+    let mut labels = Vec::new();
+    let (mut hash, mut author, mut time) = (String::new(), String::new(), 0i64);
+    for line in out.lines() {
+        if line.starts_with('\t') {
+            let label = if hash.starts_with("0000000") {
+                "Not committed yet".to_owned()
+            } else {
+                let name: String = author.chars().take(14).collect();
+                format!("{} {name:<14} {}", &hash[..7.min(hash.len())], date(time))
+            };
+            labels.push(label);
+        } else if let Some(a) = line.strip_prefix("author ") {
+            author = a.to_owned();
+        } else if let Some(t) = line.strip_prefix("author-time ") {
+            time = t.parse().unwrap_or(0);
+        } else if line.len() >= 40 && line.as_bytes()[..40].iter().all(u8::is_ascii_hexdigit) {
+            hash = line[..40].to_owned();
+        }
+    }
+    labels
+}
+
+/// `YYYY-MM-DD` of a Unix timestamp (UTC).
+fn date(secs: i64) -> String {
+    let days = secs.div_euclid(86_400);
+    // Civil-from-days (Howard Hinnant).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// Line changes of `current` against `base`, keyed by 1-based line.
+pub fn line_changes(base: &str, current: &str) -> HashMap<usize, LineChange> {
+    use similar::{DiffOp, TextDiff};
+    let diff = TextDiff::from_lines(base, current);
+    let mut out = HashMap::new();
+    for op in diff.ops() {
+        match *op {
+            DiffOp::Equal { .. } => {}
+            DiffOp::Insert {
+                new_index, new_len, ..
+            } => {
+                for l in new_index..new_index + new_len {
+                    out.insert(l + 1, LineChange::Added);
+                }
+            }
+            DiffOp::Replace {
+                new_index, new_len, ..
+            } => {
+                for l in new_index..new_index + new_len {
+                    out.insert(l + 1, LineChange::Modified);
+                }
+            }
+            DiffOp::Delete { new_index, .. } => {
+                out.entry(new_index.max(1)).or_insert(LineChange::Deleted);
+            }
+        }
+    }
+    out
+}
+
+/// Runs `action` on a background thread; most actions refresh the status.
 pub fn run(tx: &Sender<TaskEvent>, root: PathBuf, action: GitAction, message: String) {
     let tx = tx.clone();
     thread::spawn(move || {
@@ -133,57 +279,132 @@ pub fn run(tx: &Sender<TaskEvent>, root: PathBuf, action: GitAction, message: St
                 failed: true,
             },
         };
+        // Paths from `git status` are relative to the repository top.
+        let top = git(&root, &["rev-parse", "--show-toplevel"])
+            .map(|t| PathBuf::from(t.trim()))
+            .unwrap_or_else(|_| root.clone());
         match action {
             GitAction::Refresh | GitAction::Open(_) => {}
             GitAction::Diff(path, staged) => {
                 let text = if staged {
-                    git(&root, &["diff", "--cached", "--", &path])
+                    git(&top, &["diff", "--cached", "--", &path])
                 } else {
-                    match git(&root, &["diff", "--", &path]) {
+                    match git(&top, &["diff", "--", &path]) {
                         // Untracked files have no diff: show them as added.
-                        Ok(t) if t.is_empty() => std::fs::read_to_string(root.join(&path))
+                        Ok(t) if t.is_empty() => std::fs::read_to_string(top.join(&path))
                             .map(|c| c.lines().map(|l| format!("+{l}\n")).collect())
                             .map_err(|e| e.to_string()),
                         other => other,
                     }
                 };
-                send(GitResult::Diff {
+                return send(GitResult::Diff {
                     path,
                     staged,
                     text: text.unwrap_or_else(|e| e),
                 });
-                return;
             }
-            GitAction::Stage(p) => send(done(git(&root, &["add", "--", &p]), "Staged")),
+            GitAction::Stage(p) => send(done(git(&top, &["add", "--", &p]), "Staged")),
             GitAction::Unstage(p) => send(done(
-                git(&root, &["restore", "--staged", "--", &p]),
+                git(&top, &["restore", "--staged", "--", &p]),
                 "Unstaged",
             )),
-            GitAction::StageAll => send(done(git(&root, &["add", "-A"]), "Staged all changes")),
+            GitAction::StageAll => send(done(git(&top, &["add", "-A"]), "Staged all changes")),
             GitAction::UnstageAll => {
-                send(done(git(&root, &["reset", "-q"]), "Unstaged all changes"))
+                send(done(git(&top, &["reset", "-q"]), "Unstaged all changes"))
             }
-            GitAction::Commit => {
-                let res = git(&root, &["commit", "-q", "-m", &message]);
-                let ok = res.is_ok();
-                send(done(res, "Committed"));
-                if !ok {
-                    return send_status(&root, &tx);
-                }
+            GitAction::Commit => send(done(
+                git(&top, &["commit", "-q", "-m", &message]),
+                "Committed",
+            )),
+            GitAction::Branches => {
+                let out = git(&top, &["branch", "--format=%(refname:short)"]).unwrap_or_default();
+                return send(GitResult::Branches(
+                    out.lines().map(str::to_owned).collect(),
+                ));
+            }
+            GitAction::Checkout(b) => send(done(
+                git(&top, &["switch", &b]),
+                &format!("Switched to {b}"),
+            )),
+            GitAction::CreateBranch(b) => {
+                send(done(
+                    git(&top, &["switch", "-c", &b]),
+                    &format!("Created and switched to {b}"),
+                ));
+            }
+            GitAction::Pull => send(done(git(&top, &["pull", "--ff-only"]), "Pulled")),
+            GitAction::Fetch => send(done(git(&top, &["fetch", "--all", "--prune"]), "Fetched")),
+            GitAction::Push => {
+                // First push of a branch: set its upstream.
+                let res = git(&top, &["push"]).or_else(|e| {
+                    if e.contains("no upstream") || e.contains("--set-upstream") {
+                        git(&top, &["push", "-u", "origin", "HEAD"])
+                    } else {
+                        Err(e)
+                    }
+                });
+                send(done(res, "Pushed"));
+            }
+            GitAction::Log => {
+                let out = git(
+                    &root,
+                    &["log", "-n", "300", "--pretty=format:%h%x1f%an%x1f%ar%x1f%s"],
+                );
+                return send(GitResult::Log(parse_log(&out.unwrap_or_default())));
+            }
+            GitAction::Show(hash) => {
+                let text = git(
+                    &top,
+                    &["show", "--stat", "--patch", "--format=fuller", &hash],
+                )
+                .unwrap_or_else(|e| e);
+                return send(GitResult::Show { hash, text });
+            }
+            GitAction::Base(path) => {
+                let (dir, name) = (
+                    path.parent().unwrap_or(&root),
+                    path.file_name().unwrap_or_default(),
+                );
+                let spec = format!("HEAD:./{}", name.to_string_lossy());
+                let text = git(dir, &["show", &spec])
+                    .ok()
+                    .map(|t| t.replace("\r\n", "\n"));
+                return send(GitResult::Base { path, text });
+            }
+            GitAction::Blame(path) => {
+                let (dir, name) = (
+                    path.parent().unwrap_or(&root),
+                    path.file_name().unwrap_or_default(),
+                );
+                let name = name.to_string_lossy().into_owned();
+                return match git(dir, &["blame", "--line-porcelain", "--", &name]) {
+                    Ok(out) => send(GitResult::Blame {
+                        path,
+                        lines: parse_blame(&out),
+                    }),
+                    Err(e) => send(GitResult::Done {
+                        message: e,
+                        failed: true,
+                    }),
+                };
             }
         }
-        send_status(&root, &tx);
+        send_status(&root, &top, &tx);
     });
 }
 
-fn send_status(root: &Path, tx: &Sender<TaskEvent>) {
+fn send_status(root: &Path, top: &Path, tx: &Sender<TaskEvent>) {
     let r = match git(
         root,
         &["status", "--porcelain=v1", "-z", "--branch", "-uall"],
     ) {
         Ok(out) => {
             let (branch, files) = parse_status(&out);
-            GitResult::Status { branch, files }
+            GitResult::Status {
+                top: top.to_path_buf(),
+                branch,
+                files,
+            }
         }
         Err(_) => GitResult::NotARepo,
     };
@@ -193,13 +414,13 @@ fn send_status(root: &Path, tx: &Sender<TaskEvent>) {
 impl GitState {
     pub fn apply(&mut self, r: GitResult) {
         match r {
-            GitResult::Status { branch, files } => {
+            GitResult::Status { top, branch, files } => {
+                self.top = Some(top);
                 self.branch = branch;
                 self.files = files;
                 self.not_repo = false;
                 self.loaded = true;
                 self.busy = false;
-                // Drop a diff whose file is no longer changed.
                 if let Some((p, ..)) = &self.diff
                     && !self.files.iter().any(|f| &f.path == p)
                 {
@@ -212,9 +433,32 @@ impl GitState {
                 self.busy = false;
             }
             GitResult::Diff { path, staged, text } => self.diff = Some((path, staged, text)),
+            GitResult::Branches(b) => {
+                self.requested.remove("branches");
+                self.branches = b;
+            }
+            GitResult::Log(l) => {
+                self.requested.remove("log");
+                self.log = l;
+            }
+            GitResult::Show { hash, text } => self.shown = Some((hash, text)),
+            GitResult::Base { path, text } => {
+                self.bases.insert(path, text);
+            }
+            GitResult::Blame { path, lines } => {
+                self.blame.insert(path, lines);
+            }
             GitResult::Done { message, failed } => {
-                if !failed && message == "Committed" {
-                    self.message.clear();
+                self.busy = false;
+                if !failed {
+                    if message == "Committed" {
+                        self.message.clear();
+                    }
+                    // HEAD may have moved: refetch bases and history.
+                    self.bases.clear();
+                    self.log.clear();
+                    self.branches.clear();
+                    self.requested.clear();
                 }
                 self.status_line = if failed {
                     format!("✗ {message}")
@@ -232,9 +476,57 @@ impl GitState {
             return None;
         }
         ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("⎇ {}", self.branch)).strong());
-            if ui.button("⟳ Refresh").clicked() {
-                action = Some(GitAction::Refresh);
+            let current = self.branch.clone();
+            egui::ComboBox::from_id_salt("git-branch")
+                .selected_text(format!("⎇ {current}"))
+                .show_ui(ui, |ui| {
+                    if self.branches.is_empty() && self.requested.insert("branches".into()) {
+                        action = Some(GitAction::Branches);
+                    }
+                    for b in &self.branches {
+                        if ui.selectable_label(*b == current, b).clicked() && *b != current {
+                            action = Some(GitAction::Checkout(b.clone()));
+                        }
+                    }
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.new_branch)
+                                .hint_text("new branch")
+                                .desired_width(120.0),
+                        );
+                        let name = self.new_branch.trim().to_owned();
+                        if ui
+                            .add_enabled(!name.is_empty(), egui::Button::new("Create"))
+                            .clicked()
+                        {
+                            action = Some(GitAction::CreateBranch(name));
+                            self.new_branch.clear();
+                        }
+                    });
+                });
+            for (label, a) in [("⬇ Pull", 0), ("⬆ Push", 1), ("Fetch", 2), ("⟳", 3)] {
+                if ui
+                    .add_enabled(!self.busy, egui::Button::new(label))
+                    .clicked()
+                {
+                    action = Some(match a {
+                        0 => GitAction::Pull,
+                        1 => GitAction::Push,
+                        2 => GitAction::Fetch,
+                        _ => GitAction::Refresh,
+                    });
+                }
+            }
+            ui.separator();
+            ui.selectable_value(&mut self.view, GitView::Changes, "Changes");
+            ui.selectable_value(&mut self.view, GitView::Log, "Log");
+            if self.view == GitView::Log
+                && self.log.is_empty()
+                && action.is_none()
+                && self.requested.insert("log".into())
+            {
+                action = Some(GitAction::Log);
             }
             if self.busy {
                 ui.spinner();
@@ -242,6 +534,39 @@ impl GitState {
             ui.weak(&self.status_line);
         });
         ui.separator();
+        match self.view {
+            GitView::Changes => self.changes_ui(ui, &mut action),
+            GitView::Log => self.log_ui(ui, &mut action),
+        }
+        action
+    }
+
+    fn log_ui(&mut self, ui: &mut Ui, action: &mut Option<GitAction>) {
+        ui.columns(2, |cols| {
+            ScrollArea::vertical()
+                .id_salt("git-log")
+                .auto_shrink([false, false])
+                .show(&mut cols[0], |ui| {
+                    for c in &self.log {
+                        let selected = self.shown.as_ref().is_some_and(|(h, _)| *h == c.hash);
+                        let r = ui.selectable_label(selected, RichText::new(&c.subject));
+                        let r = r.on_hover_text(format!("{} · {} · {}", c.hash, c.author, c.when));
+                        if r.clicked() {
+                            *action = Some(GitAction::Show(c.hash.clone()));
+                        }
+                        ui.weak(format!("{}  {} · {}", c.hash, c.author, c.when));
+                    }
+                });
+            match &self.shown {
+                Some((_, text)) => diff_view(&mut cols[1], text, "git-show"),
+                None => {
+                    cols[1].weak("Select a commit.");
+                }
+            }
+        });
+    }
+
+    fn changes_ui(&mut self, ui: &mut Ui, action: &mut Option<GitAction>) {
         let staged: Vec<GitFile> = self.files.iter().filter(|f| f.staged()).cloned().collect();
         let unstaged: Vec<GitFile> = self
             .files
@@ -269,13 +594,13 @@ impl GitState {
                     )
                     .clicked()
                 {
-                    action = Some(GitAction::Commit);
+                    *action = Some(GitAction::Commit);
                 }
                 if ui.small_button("Stage all").clicked() {
-                    action = Some(GitAction::StageAll);
+                    *action = Some(GitAction::StageAll);
                 }
                 if ui.small_button("Unstage all").clicked() {
-                    action = Some(GitAction::UnstageAll);
+                    *action = Some(GitAction::UnstageAll);
                 }
             });
             ScrollArea::vertical()
@@ -294,7 +619,7 @@ impl GitState {
                                     ("+", "Stage")
                                 };
                                 if ui.small_button(btn).on_hover_text(tip).clicked() {
-                                    action = Some(if is_staged {
+                                    *action = Some(if is_staged {
                                         GitAction::Unstage(f.path.clone())
                                     } else {
                                         GitAction::Stage(f.path.clone())
@@ -302,9 +627,9 @@ impl GitState {
                                 }
                                 let letter = if is_staged { f.index } else { f.worktree };
                                 let color = match letter {
-                                    'A' | '?' => Color32::from_rgb(0x6a, 0xb0, 0x4c),
-                                    'D' => Color32::from_rgb(0xd0, 0x5c, 0x5c),
-                                    _ => Color32::from_rgb(0x5c, 0x9c, 0xd0),
+                                    'A' | '?' => GREEN,
+                                    'D' => RED,
+                                    _ => BLUE,
                                 };
                                 ui.label(
                                     RichText::new(letter.to_string()).monospace().color(color),
@@ -315,17 +640,16 @@ impl GitState {
                                     .is_some_and(|(p, s, _)| p == &f.path && *s == is_staged);
                                 let r = ui.selectable_label(selected, &f.path);
                                 if r.clicked() {
-                                    action = Some(GitAction::Diff(f.path.clone(), is_staged));
+                                    *action = Some(GitAction::Diff(f.path.clone(), is_staged));
                                 }
                                 if r.double_clicked() {
-                                    action = Some(GitAction::Open(f.path.clone()));
+                                    *action = Some(GitAction::Open(f.path.clone()));
                                 }
                             });
                         }
                         ui.add_space(6.0);
                     }
                 });
-
             let ui = &mut cols[1];
             match &self.diff {
                 None => {
@@ -336,28 +660,31 @@ impl GitState {
                         RichText::new(format!("{path}{}", if *staged { "  (staged)" } else { "" }))
                             .strong(),
                     );
-                    ScrollArea::both()
-                        .id_salt("git-diff")
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            for line in text.lines() {
-                                let color = if line.starts_with('+') && !line.starts_with("+++") {
-                                    Color32::from_rgb(0x6a, 0xb0, 0x4c)
-                                } else if line.starts_with('-') && !line.starts_with("---") {
-                                    Color32::from_rgb(0xd0, 0x5c, 0x5c)
-                                } else if line.starts_with("@@") {
-                                    Color32::from_rgb(0x5c, 0x9c, 0xd0)
-                                } else {
-                                    ui.visuals().text_color()
-                                };
-                                ui.label(RichText::new(line).monospace().color(color));
-                            }
-                        });
+                    diff_view(ui, text, "git-diff");
                 }
             }
         });
-        action
     }
+}
+
+fn diff_view(ui: &mut Ui, text: &str, salt: &str) {
+    ScrollArea::both()
+        .id_salt(salt)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for line in text.lines() {
+                let color = if line.starts_with('+') && !line.starts_with("+++") {
+                    GREEN
+                } else if line.starts_with('-') && !line.starts_with("---") {
+                    RED
+                } else if line.starts_with("@@") {
+                    BLUE
+                } else {
+                    ui.visuals().text_color()
+                };
+                ui.label(RichText::new(line).monospace().color(color));
+            }
+        });
 }
 
 #[cfg(test)]
@@ -374,5 +701,97 @@ mod tests {
         assert!(!files[1].staged() && files[1].unstaged());
         assert_eq!(files[2].path, "new.php");
         assert!(files[3].unstaged() && !files[3].staged());
+    }
+
+    /// Runs the real `git` on a temporary repository with a subfolder project.
+    #[test]
+    fn base_blame_and_status_on_a_real_repo() {
+        if Command::new("git").arg("--version").output().is_err() {
+            return;
+        }
+        let repo = std::env::temp_dir().join(format!("phorge-git-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        let project = repo.join("app");
+        std::fs::create_dir_all(&project).unwrap();
+        let file = project.join("a.php");
+        std::fs::write(&file, "<?php\necho 1;\n").unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["-c", "user.name=T", "-c", "user.email=t@e", "add", "-A"],
+            &[
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@e",
+                "commit",
+                "-q",
+                "-m",
+                "init",
+            ],
+        ] {
+            git(&repo, args).unwrap();
+        }
+        std::fs::write(&file, "<?php\necho 2;\n").unwrap();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let recv = || loop {
+            if let TaskEvent::Git(r) = rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap()
+            {
+                return r;
+            }
+        };
+        run(
+            &tx,
+            project.clone(),
+            GitAction::Base(file.clone()),
+            String::new(),
+        );
+        let GitResult::Base {
+            text: Some(base), ..
+        } = recv()
+        else {
+            panic!("no base")
+        };
+        assert_eq!(base, "<?php\necho 1;\n");
+        run(
+            &tx,
+            project.clone(),
+            GitAction::Blame(file.clone()),
+            String::new(),
+        );
+        let GitResult::Blame { lines, .. } = recv() else {
+            panic!("no blame")
+        };
+        assert_eq!(lines.len(), 2);
+        assert!(lines[1].starts_with("Not committed"));
+        run(&tx, project.clone(), GitAction::Refresh, String::new());
+        let GitResult::Status { files, .. } = recv() else {
+            panic!("no status")
+        };
+        // Paths are repository-relative even though the project is a subfolder.
+        assert_eq!(files[0].path, "app/a.php");
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn line_changes_and_parsers() {
+        let base = "a\nb\nc\nd\n";
+        let cur = "a\nB\nc\nnew\n";
+        let m = line_changes(base, cur);
+        assert_eq!(m.get(&2), Some(&LineChange::Modified));
+        assert_eq!(m.get(&4), Some(&LineChange::Modified));
+        assert_eq!(m.get(&1), None);
+        let m = line_changes("a\nb\nc\n", "a\nc\n");
+        assert_eq!(m.get(&1), Some(&LineChange::Deleted));
+        let m = line_changes("a\n", "a\nb\n");
+        assert_eq!(m.get(&2), Some(&LineChange::Added));
+
+        let log = parse_log("abc1234\x1fAda\x1f2 days ago\x1fFix it\n");
+        assert_eq!(log[0].subject, "Fix it");
+        let blame = "1234567890123456789012345678901234567890 1 1 1\nauthor Ada Lovelace\nauthor-time 0\nsummary x\n\tline\n";
+        assert_eq!(
+            parse_blame(blame),
+            vec!["1234567 Ada Lovelace   1970-01-01".to_owned()]
+        );
+        assert_eq!(date(1_700_000_000), "2023-11-14");
     }
 }

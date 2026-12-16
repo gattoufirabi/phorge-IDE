@@ -151,6 +151,8 @@ pub fn default_keymap() -> &'static [(&'static str, &'static str)] {
         ("test.run_file", "Ctrl+Alt+Shift+T"),
         ("view.debug", "Alt+5"),
         ("git.commit", "Ctrl+K"),
+        ("git.push", "Ctrl+Shift+K"),
+        ("git.blame", "Ctrl+Alt+B"),
         ("php.lint", "Ctrl+Shift+L"),
         ("view.project_panel", "Alt+1"),
         ("view.structure_panel", "Alt+7"),
