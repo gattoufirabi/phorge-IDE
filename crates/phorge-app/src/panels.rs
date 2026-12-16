@@ -6,29 +6,43 @@ use egui::{CollapsingHeader, RichText, Ui};
 use phorge_core::{FileNode, SearchHit};
 use phorge_syntax::OutlineItem;
 
+/// The project tree, JetBrains style: chevrons, painted file-type icons,
+/// full-row selection. Folders on the active file's path start expanded.
 pub fn project_tree(
     ui: &mut Ui,
+    root: &FileNode,
+    active: Option<&Path>,
+    open: &mut Option<PathBuf>,
+) {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    if folder_row(ui, root, 0, true, active) {
+        tree_children(ui, root, 1, active, open);
+    }
+}
+
+fn tree_children(
+    ui: &mut Ui,
     node: &FileNode,
+    depth: usize,
     active: Option<&Path>,
     open: &mut Option<PathBuf>,
 ) {
     for child in &node.children {
         if child.is_dir {
-            CollapsingHeader::new(format!("📁 {}", child.name))
-                .id_salt(&child.path)
-                .default_open(false)
-                .show(ui, |ui| project_tree(ui, child, active, open));
+            if folder_row(ui, child, depth, false, active) {
+                tree_children(ui, child, depth + 1, active, open);
+            }
         } else {
-            let icon = match child.path.extension().and_then(|e| e.to_str()) {
-                Some("php" | "phtml") => "🐘",
-                Some("json" | "toml" | "yaml" | "yml" | "xml" | "neon") => "⚙",
-                Some("md" | "txt") => "📄",
-                Some("js" | "ts" | "css" | "scss" | "html" | "twig") => "🌐",
-                _ => "▫",
-            };
             let selected = active == Some(child.path.as_path());
-            let resp = ui.selectable_label(selected, format!("{icon} {}", child.name));
-            if resp.double_clicked() || resp.clicked() {
+            let resp = tree_row(
+                ui,
+                depth,
+                &child.name,
+                selected,
+                |p, r| crate::icons::file(p, r, &child.name),
+                None,
+            );
+            if resp.clicked() {
                 *open = Some(child.path.clone());
             }
             resp.context_menu(|ui| {
@@ -39,6 +53,93 @@ pub fn project_tree(
             });
         }
     }
+}
+
+/// A folder row; returns whether it is expanded (a click toggles it).
+fn folder_row(
+    ui: &mut Ui,
+    node: &FileNode,
+    depth: usize,
+    root: bool,
+    active: Option<&Path>,
+) -> bool {
+    let id = egui::Id::new(("project-tree", &node.path));
+    let default = root || active.is_some_and(|a| a.starts_with(&node.path));
+    let expanded = ui.data_mut(|d| *d.get_temp_mut_or(id, default));
+    let resp = tree_row(
+        ui,
+        depth,
+        &node.name,
+        false,
+        |p, r| {
+            if root {
+                crate::icons::project_root(p, r);
+            } else {
+                crate::icons::folder(p, r, &node.name, expanded);
+            }
+        },
+        Some(expanded),
+    );
+    if resp.clicked() {
+        ui.data_mut(|d| d.insert_temp(id, !expanded));
+    }
+    resp.context_menu(|ui| {
+        if ui.button("Copy path").clicked() {
+            ui.ctx().copy_text(node.path.display().to_string());
+            ui.close();
+        }
+    });
+    expanded
+}
+
+/// One tree line: indent, chevron (folders), icon, name.
+fn tree_row(
+    ui: &mut Ui,
+    depth: usize,
+    name: &str,
+    selected: bool,
+    icon: impl FnOnce(&egui::Painter, egui::Rect),
+    folder: Option<bool>,
+) -> egui::Response {
+    let height = 22.0;
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let text_w = ui.fonts(|f| {
+        f.layout_no_wrap(name.to_owned(), font.clone(), egui::Color32::WHITE)
+            .size()
+            .x
+    });
+    let indent = 4.0 + depth as f32 * 16.0;
+    let width = ui.available_width().max(indent + 40.0 + text_w + 8.0);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let v = ui.visuals();
+        let p = ui.painter();
+        if selected {
+            p.rect_filled(rect, 3.0, v.selection.bg_fill);
+        } else if resp.hovered() {
+            p.rect_filled(rect, 3.0, v.widgets.hovered.weak_bg_fill);
+        }
+        let mut x = rect.left() + indent;
+        if let Some(open) = folder {
+            crate::icons::chevron(p, crate::icons::slot(rect, x), open, v.weak_text_color());
+        }
+        x += 16.0;
+        icon(p, crate::icons::slot(rect, x));
+        x += crate::icons::SIZE + 5.0;
+        let color = if selected {
+            v.strong_text_color()
+        } else {
+            v.text_color()
+        };
+        p.text(
+            egui::pos2(x, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            name,
+            font,
+            color,
+        );
+    }
+    resp
 }
 
 pub fn structure(ui: &mut Ui, items: &[OutlineItem], goto: &mut Option<usize>) {

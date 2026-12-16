@@ -2349,16 +2349,12 @@ impl PhorgeApp {
                         .auto_shrink([false, false])
                         .show(ui, |ui| match &self.project {
                             Some(p) => {
-                                egui::CollapsingHeader::new(format!("📂 {}", p.tree.root.name))
-                                    .default_open(true)
-                                    .show(ui, |ui| {
-                                        panels::project_tree(
-                                            ui,
-                                            &p.tree.root,
-                                            active_path.as_deref(),
-                                            &mut open,
-                                        )
-                                    });
+                                panels::project_tree(
+                                    ui,
+                                    &p.tree.root,
+                                    active_path.as_deref(),
+                                    &mut open,
+                                );
                             }
                             None => {
                                 ui.weak("No project open.");
@@ -2583,6 +2579,18 @@ impl PhorgeApp {
                                     } else {
                                         od.doc.title()
                                     };
+                                    let (icon, _) = ui.allocate_exact_size(
+                                        egui::vec2(crate::icons::SIZE, crate::icons::SIZE),
+                                        egui::Sense::hover(),
+                                    );
+                                    let name = od
+                                        .doc
+                                        .path
+                                        .as_deref()
+                                        .and_then(Path::file_name)
+                                        .map(|n| n.to_string_lossy().into_owned())
+                                        .unwrap_or_default();
+                                    crate::icons::file(ui.painter(), icon, &name);
                                     let r = ui.selectable_label(i == self.active, title);
                                     if let Some(p) = &od.doc.path {
                                         r.clone().on_hover_text(p.display().to_string());

@@ -12,6 +12,7 @@ mod editor;
 mod find_bar;
 mod framework;
 mod git;
+mod icons;
 mod interpreter;
 mod js;
 mod palette;
