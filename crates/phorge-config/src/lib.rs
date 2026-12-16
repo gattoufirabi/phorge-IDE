@@ -13,8 +13,8 @@ pub use plugins::{
     load_plugins,
 };
 pub use settings::{
-    DebugSettings, EditorSettings, LspSettings, PanelSide, PhpSettings, ProjectSettings, Settings,
-    TerminalSettings, UiSettings,
+    DebugSettings, EditorSettings, LspSettings, PanelSide, PathMapping, PhpSettings,
+    ProjectSettings, Settings, TerminalSettings, UiSettings,
 };
 pub use store::{ConfigError, ConfigStore};
 pub use theme::{Color, Theme, UiColors, builtin_themes};

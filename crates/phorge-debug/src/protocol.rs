@@ -140,7 +140,7 @@ fn error_message(xml: &str) -> Option<String> {
     ))
 }
 
-pub(crate) fn frames(xml: &str) -> Vec<Frame> {
+pub(crate) fn frames(xml: &str, to_local: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Frame> {
     let Ok(doc) = roxmltree::Document::parse(xml) else {
         return Vec::new();
     };
@@ -148,7 +148,7 @@ pub(crate) fn frames(xml: &str) -> Vec<Frame> {
         .filter(|n| n.tag_name().name() == "stack")
         .map(|n| Frame {
             function: n.attribute("where").unwrap_or("?").to_owned(),
-            file: n.attribute("filename").and_then(uri_to_path),
+            file: n.attribute("filename").and_then(to_local),
             line: n
                 .attribute("lineno")
                 .and_then(|l| l.parse().ok())
@@ -203,14 +203,52 @@ fn properties(node: roxmltree::Node<'_, '_>) -> Vec<Variable> {
                 "uninitialized" => "(uninitialized)".to_owned(),
                 _ => text,
             };
+            let children = properties(p);
             Variable {
                 name: p.attribute("name").unwrap_or("?").to_owned(),
+                fullname: p.attribute("fullname").unwrap_or_default().to_owned(),
+                has_children: !children.is_empty()
+                    || p.attribute("children") == Some("1")
+                    || count.parse::<usize>().is_ok_and(|n| n > 0),
                 kind,
                 value,
-                children: properties(p),
+                children,
             }
         })
         .collect()
+}
+
+/// Base64 for `eval` and conditions.
+pub(crate) fn b64(s: &str) -> String {
+    base64::engine::general_purpose::STANDARD.encode(s)
+}
+
+/// Quotes a DBGp argument value (e.g. a property's full name).
+pub(crate) fn quote_arg(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// The percent-decoded path part of a `file://` URI, `/`-separated.
+pub(crate) fn uri_path(uri: &str) -> Option<String> {
+    let rest = uri.strip_prefix("file://")?;
+    let raw = rest.as_bytes();
+    let mut bytes = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'%'
+            && i + 2 < raw.len()
+            && let Some(b) = std::str::from_utf8(&raw[i + 1..i + 3])
+                .ok()
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+        {
+            bytes.push(b);
+            i += 3;
+            continue;
+        }
+        bytes.push(raw[i]);
+        i += 1;
+    }
+    String::from_utf8(bytes).ok()
 }
 
 /// `file:///C:/a%20b/x.php` -> `C:\a b\x.php` (and `/home/x.php` on Unix).

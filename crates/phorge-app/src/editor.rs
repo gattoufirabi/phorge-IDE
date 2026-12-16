@@ -57,7 +57,8 @@ pub struct EditorStyle<'a> {
     pub theme: &'a Theme,
     pub settings: &'a EditorSettings,
     /// 1-based lines with a breakpoint.
-    pub breakpoints: Option<&'a std::collections::BTreeSet<usize>>,
+    /// 1-based line -> condition (empty = unconditional).
+    pub breakpoints: Option<&'a std::collections::BTreeMap<usize, String>>,
     /// 1-based line where the debugger is paused.
     pub exec_line: Option<usize>,
     /// Lines changed since the last commit (1-based).
@@ -1916,13 +1917,20 @@ impl OpenDoc {
                         *c,
                     );
                 }
-                if style.breakpoints.is_some_and(|b| b.contains(&(line + 1))) {
+                if let Some(cond) = style.breakpoints.and_then(|b| b.get(&(line + 1))) {
                     let red = Color32::from_rgb(0xdb, 0x4b, 0x4b);
-                    painter.circle_filled(
-                        pos2(gx + char_w * 0.9, y + row_h * 0.5),
-                        row_h * 0.3,
-                        red,
-                    );
+                    let c = pos2(gx + char_w * 0.9, y + row_h * 0.5);
+                    painter.circle_filled(c, row_h * 0.3, red);
+                    if !cond.trim().is_empty() {
+                        // Conditional: a "?" mark on the dot.
+                        painter.text(
+                            c,
+                            Align2::CENTER_CENTER,
+                            "?",
+                            FontId::proportional(row_h * 0.55),
+                            Color32::WHITE,
+                        );
+                    }
                 }
                 if let Some(kind) = style.git_marks.and_then(|m| m.get(&(line + 1))) {
                     let color = match kind {

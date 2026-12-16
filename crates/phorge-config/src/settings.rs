@@ -134,11 +134,24 @@ pub struct TerminalSettings {
 pub struct DebugSettings {
     /// Port Phorge listens on for Xdebug (xdebug.client_port).
     pub port: u16,
+    /// Server path prefix -> local folder (relative to the project), for
+    /// Docker, Vagrant or remote servers.
+    pub path_mappings: Vec<PathMapping>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PathMapping {
+    pub remote: String,
+    pub local: String,
 }
 
 impl Default for DebugSettings {
     fn default() -> Self {
-        Self { port: 9003 }
+        Self {
+            port: 9003,
+            path_mappings: Vec::new(),
+        }
     }
 }
 

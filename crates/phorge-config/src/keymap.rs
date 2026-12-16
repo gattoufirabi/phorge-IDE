@@ -144,6 +144,7 @@ pub fn default_keymap() -> &'static [(&'static str, &'static str)] {
         ("debug.step_out", "Shift+F8"),
         ("debug.stop", "Ctrl+F2"),
         ("debug.toggle_breakpoint", "Ctrl+F8"),
+        ("debug.edit_breakpoint", "Ctrl+Shift+F8"),
         ("view.terminal", "Alt+F12"),
         ("view.git", "Alt+9"),
         ("view.tests", "Alt+8"),

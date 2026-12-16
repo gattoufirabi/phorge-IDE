@@ -1,6 +1,6 @@
 //! Plays Xdebug's side of a DBGp session against the real client.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
@@ -29,8 +29,11 @@ fn breakpoint_pause_step_and_finish() {
         PathBuf::from("/demo/index.php")
     };
     let uri = path_to_uri(&file);
-    let bps = BTreeMap::from([(file.clone(), BTreeSet::from([12]))]);
-    let (dbg, events) = listen(0, bps);
+    let bps = BTreeMap::from([(
+        file.clone(),
+        BTreeMap::from([(12, String::new()), (20, "$n > 2".to_owned())]),
+    )]);
+    let (dbg, events) = listen(0, bps, Vec::new());
     let next = || events.recv_timeout(Duration::from_secs(5)).expect("event");
     let DebugEvent::Listening(port) = next() else {
         panic!("not listening")
@@ -73,6 +76,18 @@ fn breakpoint_pause_step_and_finish() {
                     "",
                     r#"<property name="$user" type="object" classname="App\Model\User" numchildren="1" children="1"><property name="name" type="string" encoding="base64"><![CDATA[QWRh]]></property></property>"#,
                 ),
+                "eval" => response(
+                    &cmd,
+                    &id,
+                    "",
+                    r#"<property type="int"><![CDATA[42]]></property>"#,
+                ),
+                "property_get" => response(
+                    &cmd,
+                    &id,
+                    "",
+                    r#"<property name="$user" fullname="$user" type="object" children="1" numchildren="1"><property name="email" fullname="$user->email" type="string" encoding="base64"><![CDATA[YUBiLmM=]]></property></property>"#,
+                ),
                 "step_over" => response(&cmd, &id, r#"status="stopping" reason="ok""#, ""),
                 "stop" => {
                     s.write_all(&packet(&response(&cmd, &id, r#"status="stopped""#, "")))
@@ -96,6 +111,17 @@ fn breakpoint_pause_step_and_finish() {
     assert_eq!(variables[0].value, r"App\Model\User {1}");
     assert_eq!(variables[0].children[0].value, "\"Ada\"");
 
+    dbg.send(DebugCommand::Eval("6 * 7".into()));
+    let DebugEvent::Evaluated { result: Ok(v), .. } = next() else {
+        panic!("expected eval")
+    };
+    assert_eq!(v.value, "42");
+    dbg.send(DebugCommand::Expand("$user".into()));
+    let DebugEvent::Expanded { children, .. } = next() else {
+        panic!("expected expand")
+    };
+    assert_eq!(children[0].fullname, "$user->email");
+
     dbg.send(DebugCommand::StepOver);
     assert!(matches!(next(), DebugEvent::Running));
     assert!(matches!(next(), DebugEvent::SessionEnded));
@@ -106,4 +132,17 @@ fn breakpoint_pause_step_and_finish() {
             .any(|l| l.starts_with("breakpoint_set") && l.contains(&uri) && l.ends_with("-n 12"))
     );
     assert!(seen.iter().any(|l| l.starts_with("step_over")));
+    // The conditional breakpoint carries its condition in base64.
+    assert!(
+        seen.iter()
+            .any(|l| l.contains("-t conditional") && l.ends_with("-n 20 -- JG4gPiAy"))
+    );
+    assert!(
+        seen.iter()
+            .any(|l| l.starts_with("eval") && l.ends_with("-- NiAqIDc="))
+    );
+    assert!(
+        seen.iter()
+            .any(|l| l.starts_with("property_get") && l.ends_with("-n \"$user\""))
+    );
 }

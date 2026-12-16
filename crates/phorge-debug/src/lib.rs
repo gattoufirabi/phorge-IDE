@@ -13,7 +13,7 @@ mod protocol;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, ErrorKind};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
@@ -22,8 +22,16 @@ use crossbeam_channel::{Receiver, Sender, TryRecvError, unbounded};
 use protocol::{Conn, Interrupt};
 pub use protocol::{path_to_uri, uri_to_path};
 
-/// Line breakpoints: file -> 1-based line numbers.
-pub type Breakpoints = BTreeMap<PathBuf, BTreeSet<usize>>;
+/// Line breakpoints: file -> 1-based line -> condition (empty = always).
+pub type Breakpoints = BTreeMap<PathBuf, BTreeMap<usize, String>>;
+
+/// Maps a server path prefix (e.g. `/var/www/html` in a container) to the
+/// local project folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PathMap {
+    pub remote: String,
+    pub local: PathBuf,
+}
 
 #[derive(Debug, Clone)]
 pub enum DebugCommand {
@@ -36,6 +44,10 @@ pub enum DebugCommand {
     SetBreakpoints(Breakpoints),
     /// Shows the variables of another stack frame (0 = innermost).
     SelectFrame(usize),
+    /// Evaluates a PHP expression in the paused context.
+    Eval(String),
+    /// Loads the children of a variable (by its full name).
+    Expand(String),
     /// Stops listening and ends the thread.
     Shutdown,
 }
@@ -51,8 +63,12 @@ pub struct Frame {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Variable {
     pub name: String,
+    /// Expression that reaches this value (for loading its children).
+    pub fullname: String,
     pub kind: String,
     pub value: String,
+    pub has_children: bool,
+    /// Children already loaded (a few levels deep); more via `Expand`.
     pub children: Vec<Variable>,
 }
 
@@ -70,6 +86,14 @@ pub enum DebugEvent {
     Variables {
         frame: usize,
         variables: Vec<Variable>,
+    },
+    Evaluated {
+        expr: String,
+        result: Result<Variable, String>,
+    },
+    Expanded {
+        fullname: String,
+        children: Vec<Variable>,
     },
     Running,
     SessionEnded,
@@ -95,7 +119,11 @@ impl Drop for Debugger {
 
 /// Starts listening for Xdebug on `port` (0 picks a free port; the chosen
 /// one is reported by [`DebugEvent::Listening`]).
-pub fn listen(port: u16, breakpoints: Breakpoints) -> (Debugger, Receiver<DebugEvent>) {
+pub fn listen(
+    port: u16,
+    breakpoints: Breakpoints,
+    mappings: Vec<PathMap>,
+) -> (Debugger, Receiver<DebugEvent>) {
     let (cmd_tx, cmd_rx) = unbounded();
     let (ev_tx, ev_rx) = unbounded();
     thread::Builder::new()
@@ -105,6 +133,8 @@ pub fn listen(port: u16, breakpoints: Breakpoints) -> (Debugger, Receiver<DebugE
                 cmds: cmd_rx,
                 events: ev_tx,
                 breakpoints,
+                mappings,
+                frame: 0,
             };
             worker.run(port);
         })
@@ -112,10 +142,46 @@ pub fn listen(port: u16, breakpoints: Breakpoints) -> (Debugger, Receiver<DebugE
     (Debugger { tx: cmd_tx }, ev_rx)
 }
 
+/// A server file URI -> local path, through the path mappings.
+pub fn to_local(uri: &str, mappings: &[PathMap]) -> Option<PathBuf> {
+    let path = protocol::uri_path(uri)?;
+    for m in mappings {
+        let remote = m.remote.trim_end_matches('/');
+        if let Some(rest) = path
+            .strip_prefix(remote)
+            .filter(|r| r.is_empty() || r.starts_with('/'))
+        {
+            let mut local = m.local.clone();
+            for part in rest.split('/').filter(|p| !p.is_empty()) {
+                local.push(part);
+            }
+            return Some(local);
+        }
+    }
+    uri_to_path(uri)
+}
+
+/// A local path -> the server's file URI, through the path mappings.
+pub fn to_remote(path: &Path, mappings: &[PathMap]) -> String {
+    for m in mappings {
+        if let Ok(rest) = path.strip_prefix(&m.local) {
+            let rest: Vec<String> = rest
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect();
+            let remote = format!("{}/{}", m.remote.trim_end_matches('/'), rest.join("/"));
+            return path_to_uri(Path::new(&remote));
+        }
+    }
+    path_to_uri(path)
+}
+
 struct Worker {
     cmds: Receiver<DebugCommand>,
     events: Sender<DebugEvent>,
     breakpoints: Breakpoints,
+    mappings: Vec<PathMap>,
+    frame: usize,
 }
 
 /// Why a session ended.
@@ -123,6 +189,8 @@ enum End {
     Finished,
     Shutdown,
 }
+
+type BreakpointIds = BTreeMap<(PathBuf, usize, String), String>;
 
 impl Worker {
     fn emit(&self, ev: DebugEvent) {
@@ -173,21 +241,22 @@ impl Worker {
         stream.set_nonblocking(false)?;
         let mut conn = Conn::new(stream)?;
         let init = conn.read_packet(&mut || None)?;
-        let file = protocol::attr(&init, "init", "fileuri").and_then(|u| uri_to_path(&u));
+        let maps = self.mappings.clone();
+        let local = move |u: &str| to_local(u, &maps);
+        let file = protocol::attr(&init, "init", "fileuri").and_then(|u| local(&u));
         self.emit(DebugEvent::SessionStarted { file });
 
         for (name, value) in [
             ("max_depth", "2"),
-            ("max_children", "100"),
-            ("max_data", "2048"),
+            ("max_children", "200"),
+            ("max_data", "4096"),
         ] {
             conn.call("feature_set", &format!("-n {name} -v {value}"), &mut || {
                 None
             })?;
         }
-        let mut ids: BTreeMap<(PathBuf, usize), String> = BTreeMap::new();
-        let wanted = self.breakpoints.clone();
-        sync_breakpoints(&mut conn, &mut ids, &wanted)?;
+        let mut ids = BreakpointIds::new();
+        self.sync_breakpoints(&mut conn, &mut ids)?;
 
         let mut next = "run";
         loop {
@@ -228,9 +297,9 @@ impl Worker {
                 let _ = conn.call("stop", "", &mut || None);
                 return Ok(End::Finished);
             }
-            let wanted = self.breakpoints.clone();
-            sync_breakpoints(&mut conn, &mut ids, &wanted)?;
-            let frames = protocol::frames(&conn.call("stack_get", "", &mut || None)?);
+            self.sync_breakpoints(&mut conn, &mut ids)?;
+            self.frame = 0;
+            let frames = protocol::frames(&conn.call("stack_get", "", &mut || None)?, &local);
             let variables = protocol::variables(&conn.call("context_get", "-d 0", &mut || None)?);
             self.emit(DebugEvent::Paused { frames, variables });
 
@@ -247,15 +316,44 @@ impl Worker {
                     }
                     Ok(DebugCommand::SetBreakpoints(b)) => {
                         self.breakpoints = b;
-                        let wanted = self.breakpoints.clone();
-                        sync_breakpoints(&mut conn, &mut ids, &wanted)?;
+                        self.sync_breakpoints(&mut conn, &mut ids)?;
                     }
                     Ok(DebugCommand::SelectFrame(depth)) => {
+                        self.frame = depth;
                         let xml = conn.call("context_get", &format!("-d {depth}"), &mut || None)?;
                         self.emit(DebugEvent::Variables {
                             frame: depth,
                             variables: protocol::variables(&xml),
                         });
+                    }
+                    Ok(DebugCommand::Eval(expr)) => {
+                        let result = match conn.call(
+                            "eval",
+                            &format!("-- {}", protocol::b64(&expr)),
+                            &mut || None,
+                        ) {
+                            Ok(xml) => protocol::variables(&xml)
+                                .into_iter()
+                                .next()
+                                .ok_or_else(|| "no value".to_owned()),
+                            Err(e) if e.kind() == ErrorKind::Other => Err(e.to_string()),
+                            Err(e) => return Err(e),
+                        };
+                        self.emit(DebugEvent::Evaluated { expr, result });
+                    }
+                    Ok(DebugCommand::Expand(fullname)) => {
+                        let args =
+                            format!("-d {} -n {}", self.frame, protocol::quote_arg(&fullname));
+                        let children = match conn.call("property_get", &args, &mut || None) {
+                            Ok(xml) => protocol::variables(&xml)
+                                .into_iter()
+                                .next()
+                                .map(|v| v.children)
+                                .unwrap_or_default(),
+                            Err(e) if e.kind() == ErrorKind::Other => Vec::new(),
+                            Err(e) => return Err(e),
+                        };
+                        self.emit(DebugEvent::Expanded { fullname, children });
                     }
                     Ok(DebugCommand::Shutdown) | Err(_) => {
                         let _ = conn.call("detach", "", &mut || None);
@@ -265,33 +363,81 @@ impl Worker {
             };
         }
     }
+
+    /// Adds and removes breakpoints so Xdebug's set matches the wanted one.
+    /// A breakpoint Xdebug rejects (e.g. a bad condition) is reported, not fatal.
+    fn sync_breakpoints(&self, conn: &mut Conn, ids: &mut BreakpointIds) -> io::Result<()> {
+        let want: BTreeSet<(PathBuf, usize, String)> = self
+            .breakpoints
+            .iter()
+            .flat_map(|(p, lines)| {
+                lines
+                    .iter()
+                    .map(move |(l, c)| (p.clone(), *l, c.trim().to_owned()))
+            })
+            .collect();
+        let stale: Vec<_> = ids.keys().filter(|k| !want.contains(*k)).cloned().collect();
+        for key in stale {
+            if let Some(id) = ids.remove(&key) {
+                let _ = conn.call("breakpoint_remove", &format!("-d {id}"), &mut || None);
+            }
+        }
+        for key in want {
+            if ids.contains_key(&key) {
+                continue;
+            }
+            let uri = to_remote(&key.0, &self.mappings);
+            let args = if key.2.is_empty() {
+                format!("-t line -f {uri} -n {}", key.1)
+            } else {
+                format!(
+                    "-t conditional -f {uri} -n {} -- {}",
+                    key.1,
+                    protocol::b64(&key.2)
+                )
+            };
+            match conn.call("breakpoint_set", &args, &mut || None) {
+                Ok(resp) => {
+                    if let Some(id) = protocol::attr(&resp, "response", "id") {
+                        ids.insert(key, id);
+                    }
+                }
+                Err(e) if e.kind() == ErrorKind::Other => {
+                    self.emit(DebugEvent::Log(format!(
+                        "breakpoint {}:{} rejected: {e}",
+                        key.0.display(),
+                        key.1
+                    )));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
 }
 
-/// Adds and removes breakpoints so Xdebug's set matches `wanted`.
-fn sync_breakpoints(
-    conn: &mut Conn,
-    ids: &mut BTreeMap<(PathBuf, usize), String>,
-    wanted: &Breakpoints,
-) -> io::Result<()> {
-    let want: BTreeSet<(PathBuf, usize)> = wanted
-        .iter()
-        .flat_map(|(p, lines)| lines.iter().map(move |l| (p.clone(), *l)))
-        .collect();
-    let stale: Vec<(PathBuf, usize)> = ids.keys().filter(|k| !want.contains(*k)).cloned().collect();
-    for key in stale {
-        if let Some(id) = ids.remove(&key) {
-            conn.call("breakpoint_remove", &format!("-d {id}"), &mut || None)?;
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn path_mappings_both_ways() {
+        let local = if cfg!(windows) {
+            PathBuf::from(r"C:\work\shop")
+        } else {
+            PathBuf::from("/work/shop")
+        };
+        let maps = vec![PathMap {
+            remote: "/var/www/html".into(),
+            local: local.clone(),
+        }];
+        let l = to_local("file:///var/www/html/src/User.php", &maps).unwrap();
+        assert_eq!(l, local.join("src").join("User.php"));
+        assert_eq!(to_remote(&l, &maps), "file:///var/www/html/src/User.php");
+        // Unmapped paths pass through.
+        assert_eq!(
+            to_local("file:///other/x.php", &maps),
+            uri_to_path("file:///other/x.php")
+        );
     }
-    for key in want {
-        if ids.contains_key(&key) {
-            continue;
-        }
-        let args = format!("-t line -f {} -n {}", path_to_uri(&key.0), key.1);
-        let resp = conn.call("breakpoint_set", &args, &mut || None)?;
-        if let Some(id) = protocol::attr(&resp, "response", "id") {
-            ids.insert(key, id);
-        }
-    }
-    Ok(())
 }

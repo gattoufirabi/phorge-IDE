@@ -59,6 +59,8 @@ commands! {
     "debug.step_out" => "Debug: Step Out",
     "debug.stop" => "Debug: Stop",
     "debug.toggle_breakpoint" => "Debug: Toggle Breakpoint",
+    "debug.edit_breakpoint" => "Debug: Edit Breakpoint Condition",
+    "debug.add_watch" => "Debug: Add Selection to Watches",
     "view.terminal" => "View: Terminal",
     "view.git" => "View: Git",
     "view.tests" => "View: Tests",

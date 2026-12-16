@@ -82,6 +82,24 @@ pub fn show(
                         ui.label("Xdebug port");
                         ui.add(egui::DragValue::new(&mut s.debug.port).range(1..=65535));
                     });
+                    ui.label("Path mappings (server path → local folder, relative to the project)");
+                    let mut remove = None;
+                    for (i, m) in s.debug.path_mappings.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.add(egui::TextEdit::singleline(&mut m.remote).hint_text("/var/www/html").desired_width(180.0));
+                            ui.label("→");
+                            ui.add(egui::TextEdit::singleline(&mut m.local).hint_text(".").desired_width(140.0));
+                            if ui.small_button("✖").clicked() {
+                                remove = Some(i);
+                            }
+                        });
+                    }
+                    if let Some(i) = remove {
+                        s.debug.path_mappings.remove(i);
+                    }
+                    if ui.small_button("+ Add mapping").clicked() {
+                        s.debug.path_mappings.push(phorge_config::PathMapping::default());
+                    }
                 });
                 section(ui, "Language server", |ui| {
                     ui.checkbox(&mut s.lsp.enabled, "Enabled");
