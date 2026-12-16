@@ -427,9 +427,9 @@ impl PhorgeApp {
                 continue;
             };
             let n = edits.len();
-            match lsp_edits_to_text(&od.doc.text, &edits) {
-                Ok(new_text) => {
-                    od.set_text(new_text);
+            match lsp_byte_edits(&od.doc.text, &edits) {
+                Ok(byte_edits) => {
+                    od.apply_byte_edits(byte_edits);
                     places += n;
                     nfiles += 1;
                 }
@@ -469,18 +469,26 @@ impl PhorgeApp {
     }
 }
 
-/// Applies LSP edits (line/UTF-16 positions) to `text`.
-pub(super) fn lsp_edits_to_text(text: &str, edits: &[TextEdit]) -> Result<String, String> {
+/// Converts LSP edits (line/UTF-16 positions) to byte edits on `text`,
+/// rejecting overlapping ones.
+pub(super) fn lsp_byte_edits(
+    text: &str,
+    edits: &[TextEdit],
+) -> Result<Vec<(Range<usize>, String)>, String> {
     let idx = LineIndex::new(text);
-    let byte_edits: Vec<(Range<usize>, String)> = edits
+    let mut byte_edits: Vec<(Range<usize>, String)> = edits
         .iter()
         .map(|e| {
             let s = idx.lsp_to_byte(text, e.range.start.line, e.range.start.character);
             let t = idx.lsp_to_byte(text, e.range.end.line, e.range.end.character);
-            (s..t, e.new_text.clone())
+            (s..t.max(s), e.new_text.clone())
         })
         .collect();
-    apply_edits(text, byte_edits)
+    byte_edits.sort_by_key(|(r, _)| (r.start, r.end));
+    if byte_edits.windows(2).any(|w| w[0].0.end > w[1].0.start) {
+        return Err("overlapping edits".into());
+    }
+    Ok(byte_edits)
 }
 
 /// The identifier (with a leading `$` for variables) touching `byte`,

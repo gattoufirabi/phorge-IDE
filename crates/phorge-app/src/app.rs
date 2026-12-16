@@ -56,7 +56,6 @@ pub struct PhorgeApp {
     themes: Vec<Theme>,
     theme: Theme,
     keymap: Keymap,
-    style_generation: u64,
     config_errors: Vec<String>,
     last_config_poll: f64,
 
@@ -126,7 +125,6 @@ impl PhorgeApp {
             themes: Vec::new(),
             theme: phorge_config::builtin_themes().remove(0),
             keymap: Keymap::default(),
-            style_generation: 0,
             config_errors,
             last_config_poll: 0.0,
             project: None,
@@ -223,7 +221,6 @@ impl PhorgeApp {
             .cloned()
             .unwrap_or_else(|| self.themes[0].clone());
         theme::apply(ctx, &self.theme, &self.settings);
-        self.style_generation += 1;
     }
 
     fn settings_changed(&mut self, ctx: &Context) {
@@ -718,10 +715,8 @@ impl PhorgeApp {
                     .unwrap_or_else(|| item.label.clone()),
             ),
         };
-        let start_c = phorge_core::text::byte_to_char(text, start);
-        let cur_c = od.cursor;
-        let end_c = start_c + insert.chars().count();
-        od.replace_chars(start_c..cur_c, &insert, end_c);
+        let caret = start + insert.len();
+        od.replace_bytes(start..cur, &insert, caret);
         od.request_focus = true;
     }
 
@@ -927,15 +922,11 @@ impl PhorgeApp {
                 self.bottom_tab = BottomTab::Find;
                 self.find.focus = true;
                 if let Some(od) = self.docs.get(self.active)
-                    && !od.selection.is_empty()
+                    && !od.selection_bytes().is_empty()
                 {
-                    let t = &od.doc.text;
-                    let (a, b) = (
-                        phorge_core::text::char_to_byte(t, od.selection.start),
-                        phorge_core::text::char_to_byte(t, od.selection.end),
-                    );
-                    if !t[a..b].contains('\n') {
-                        self.find.query = t[a..b].to_owned();
+                    let t = &od.doc.text[od.selection_bytes()];
+                    if !t.contains('\n') {
+                        self.find.query = t.to_owned();
                     }
                 }
             }
@@ -946,6 +937,18 @@ impl PhorgeApp {
                 .into_iter()
                 .for_each(OpenDoc::duplicate_line),
             "editor.delete_line" => self.active_doc().into_iter().for_each(OpenDoc::delete_line),
+            "editor.undo" => self.active_doc().into_iter().for_each(OpenDoc::undo),
+            "editor.redo" => self.active_doc().into_iter().for_each(OpenDoc::redo),
+            "editor.add_caret_above" => self.active_doc().into_iter().for_each(|d| d.add_caret(-1)),
+            "editor.add_caret_below" => self.active_doc().into_iter().for_each(|d| d.add_caret(1)),
+            "editor.select_next_occurrence" => self
+                .active_doc()
+                .into_iter()
+                .for_each(OpenDoc::select_next_occurrence),
+            "editor.select_all_occurrences" => self
+                .active_doc()
+                .into_iter()
+                .for_each(OpenDoc::select_all_occurrences),
             "editor.toggle_comment" => self
                 .active_doc()
                 .into_iter()
@@ -1179,8 +1182,14 @@ impl PhorgeApp {
                         "editor.code_actions",
                         "editor.format",
                         "editor.complete",
+                        "editor.undo",
+                        "editor.redo",
                         "editor.duplicate_line",
                         "editor.delete_line",
+                        "editor.add_caret_above",
+                        "editor.add_caret_below",
+                        "editor.select_next_occurrence",
+                        "editor.select_all_occurrences",
                         "editor.toggle_comment",
                         "search.in_files",
                     ] {
@@ -1271,6 +1280,11 @@ impl PhorgeApp {
                             .next()
                             .map_or(0, |l| l.chars().count());
                         ui.label(RichText::new(format!("{}:{}", line + 1, col + 1)).small());
+                        if od.selection_count() > 1 {
+                            ui.label(
+                                RichText::new(format!("{} carets", od.selection_count())).small(),
+                            );
+                        }
                         ui.label(
                             RichText::new(if od.doc.is_php() { "PHP" } else { "Text" }).small(),
                         );
@@ -1496,7 +1510,6 @@ impl PhorgeApp {
             let style = EditorStyle {
                 theme: &self.theme,
                 settings: &self.settings.editor,
-                generation: self.style_generation,
             };
             if let Some(od) = self.docs.get_mut(self.active) {
                 let out = od.show(ui, &style, popup_open);

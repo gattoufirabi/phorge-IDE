@@ -7,7 +7,7 @@ use phorge_core::text::LineIndex;
 use phorge_lsp::lsp_types::{CodeAction, CodeActionOrCommand, Position, Range, TextEdit};
 use phorge_lsp::{SymbolHit, uri};
 
-use super::refactor::lsp_edits_to_text;
+use super::refactor::lsp_byte_edits;
 use super::{PhorgeApp, strip_unc};
 use crate::editor::popup_anchor;
 use crate::palette::WsSymbol;
@@ -75,8 +75,8 @@ impl PhorgeApp {
         // Edits are positions in the text the server saw; drop them if the
         // user kept typing meanwhile.
         if od.doc.version == p.version && !edits.is_empty() {
-            match lsp_edits_to_text(&od.doc.text, &edits) {
-                Ok(text) => od.set_text(text),
+            match lsp_byte_edits(&od.doc.text, &edits) {
+                Ok(e) => od.apply_byte_edits(e),
                 Err(e) => self.notify(format!("Formatting failed: {e}")),
             }
         }

@@ -2,6 +2,7 @@
 //! file trees and workspace-wide search. Nothing in here depends on a UI.
 
 pub mod document;
+pub mod edit;
 pub mod project;
 pub mod search;
 pub mod text;
