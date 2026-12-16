@@ -44,6 +44,8 @@ pub struct EditorSettings {
     pub auto_close_brackets: bool,
     pub trim_trailing_whitespace_on_save: bool,
     pub ensure_final_newline_on_save: bool,
+    /// Reformat PHP files through the language server before saving.
+    pub format_on_save: bool,
     /// Column at which to draw a vertical guide (0 = off). PSR-12 suggests 120.
     pub ruler_column: usize,
 }
@@ -60,6 +62,7 @@ impl Default for EditorSettings {
             auto_close_brackets: true,
             trim_trailing_whitespace_on_save: true,
             ensure_final_newline_on_save: true,
+            format_on_save: false,
             ruler_column: 120,
         }
     }

@@ -17,6 +17,11 @@ pub enum TaskEvent {
         symbol: String,
         result: Result<Vec<SearchHit>, String>,
     },
+    /// Symbols of `files` (replacing any previous entries for them).
+    SymbolsIndexed {
+        files: Vec<PathBuf>,
+        symbols: Vec<crate::palette::WsSymbol>,
+    },
     RunOutput(String),
     RunFinished(String),
     Lint {
@@ -45,6 +50,71 @@ pub fn search_references(
         let result = search_in_files(&root, &needle, &opts).map_err(|e| e.to_string());
         let _ = tx.send(TaskEvent::ReferencesDone { symbol, result });
     });
+}
+
+/// Parses PHP files with tree-sitter and collects their outlines, so
+/// project-wide symbol search works without a language server.
+pub fn index_symbols(tx: Sender<TaskEvent>, files: Vec<PathBuf>) {
+    thread::spawn(move || {
+        let php: Vec<PathBuf> = files
+            .into_iter()
+            .filter(|p| {
+                p.extension()
+                    .is_some_and(|e| e == "php" || e == "phtml" || e == "inc")
+            })
+            .collect();
+        let mut symbols = Vec::new();
+        for path in &php {
+            let Ok(text) = std::fs::read_to_string(path) else {
+                continue;
+            };
+            let text = text.replace("\r\n", "\n");
+            let tree = phorge_syntax::SyntaxTree::new_php(&text);
+            let idx = phorge_core::LineIndex::new(&text);
+            collect_symbols(&tree.outline(), "", path, &idx, &mut symbols);
+        }
+        let _ = tx.send(TaskEvent::SymbolsIndexed {
+            files: php,
+            symbols,
+        });
+    });
+}
+
+fn collect_symbols(
+    items: &[phorge_syntax::OutlineItem],
+    container: &str,
+    path: &Path,
+    idx: &phorge_core::LineIndex,
+    out: &mut Vec<crate::palette::WsSymbol>,
+) {
+    use phorge_syntax::OutlineKind as K;
+    for item in items {
+        let kind = match item.kind {
+            K::Namespace => "namespace",
+            K::Class => "class",
+            K::Interface => "interface",
+            K::Trait => "trait",
+            K::Enum => "enum",
+            K::Function => "function",
+            K::Method => "method",
+            K::Property => "property",
+            K::Constant => "constant",
+        };
+        out.push(crate::palette::WsSymbol {
+            name: item.name.clone(),
+            kind,
+            container: container.to_owned(),
+            path: path.to_path_buf(),
+            line: idx.line_of_byte(item.name_byte),
+        });
+        // Namespaces are containers by name only; members keep their class.
+        let next = if item.kind == K::Namespace {
+            container
+        } else {
+            &item.name
+        };
+        collect_symbols(&item.children, next, path, idx, out);
+    }
 }
 
 pub fn run_php(tx: Sender<TaskEvent>, php: String, file: PathBuf, cwd: PathBuf) {

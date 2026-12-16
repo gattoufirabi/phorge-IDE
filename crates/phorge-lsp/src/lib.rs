@@ -27,6 +27,7 @@ use lsp_types::{
     TextDocumentContentChangeEvent, TextDocumentIdentifier, TextDocumentItem,
     TextDocumentPositionParams, Uri, VersionedTextDocumentIdentifier, WorkspaceFolder,
 };
+use lsp_types::{CodeAction, CodeActionOrCommand, Range, SymbolKind, WorkspaceSymbolResponse};
 use lsp_types::{
     DocumentChangeOperation, DocumentChanges, OneOf, RenameClientCapabilities, TextDocumentEdit,
     TextEdit, WorkspaceClientCapabilities, WorkspaceEdit, WorkspaceEditClientCapabilities,
@@ -36,6 +37,28 @@ use serde_json::{Value, json};
 /// Events delivered to the UI thread.
 #[derive(Debug, Clone)]
 pub enum LspEvent {
+    Formatting {
+        request: i64,
+        edits: Vec<TextEdit>,
+    },
+    CodeActions {
+        request: i64,
+        actions: Vec<CodeActionOrCommand>,
+    },
+    /// A `codeAction/resolve` answer (the action now carries its edit).
+    CodeActionResolved {
+        request: i64,
+        action: Option<Box<CodeAction>>,
+    },
+    WorkspaceSymbols {
+        request: i64,
+        symbols: Vec<SymbolHit>,
+    },
+    /// The server asked us to apply an edit (`workspace/applyEdit`),
+    /// e.g. after executing a code-action command.
+    ApplyEdit {
+        files: Vec<(Uri, Vec<TextEdit>)>,
+    },
     Ready {
         server_name: String,
     },
@@ -77,6 +100,11 @@ enum Pending {
     Definition,
     Rename,
     References,
+    Formatting,
+    CodeAction,
+    CodeActionResolve,
+    WorkspaceSymbol,
+    ExecuteCommand,
     Shutdown,
 }
 
@@ -237,6 +265,51 @@ impl LspClient {
         )
     }
 
+    pub fn formatting(&self, uri: &Uri, tab_size: u32, insert_spaces: bool) -> Result<i64> {
+        let params = json!({
+            "textDocument": { "uri": uri },
+            "options": { "tabSize": tab_size, "insertSpaces": insert_spaces,
+                         "trimTrailingWhitespace": true, "insertFinalNewline": true },
+        });
+        self.request(Pending::Formatting, "textDocument/formatting", params)
+    }
+
+    /// Code actions for a range, given the diagnostics that overlap it.
+    pub fn code_actions(
+        &self,
+        uri: &Uri,
+        range: Range,
+        diagnostics: Vec<Diagnostic>,
+    ) -> Result<i64> {
+        let params = json!({
+            "textDocument": { "uri": uri },
+            "range": range,
+            "context": { "diagnostics": diagnostics },
+        });
+        self.request(Pending::CodeAction, "textDocument/codeAction", params)
+    }
+
+    pub fn resolve_code_action(&self, action: &CodeAction) -> Result<i64> {
+        self.request(
+            Pending::CodeActionResolve,
+            "codeAction/resolve",
+            serde_json::to_value(action)?,
+        )
+    }
+
+    pub fn execute_command(&self, command: &lsp_types::Command) -> Result<i64> {
+        let params = json!({ "command": command.command, "arguments": command.arguments });
+        self.request(Pending::ExecuteCommand, "workspace/executeCommand", params)
+    }
+
+    pub fn workspace_symbols(&self, query: &str) -> Result<i64> {
+        self.request(
+            Pending::WorkspaceSymbol,
+            "workspace/symbol",
+            json!({ "query": query }),
+        )
+    }
+
     /// `textDocument/references`, including the declaration.
     pub fn references(&self, uri: &Uri, line: u32, character: u32) -> Result<i64> {
         let mut params = position(uri, line, character);
@@ -319,9 +392,36 @@ fn client_capabilities() -> ClientCapabilities {
             publish_diagnostics: Some(PublishDiagnosticsClientCapabilities::default()),
             rename: Some(RenameClientCapabilities::default()),
             references: Some(lsp_types::ReferenceClientCapabilities::default()),
+            formatting: Some(lsp_types::DocumentFormattingClientCapabilities::default()),
+            code_action: Some(lsp_types::CodeActionClientCapabilities {
+                code_action_literal_support: Some(lsp_types::CodeActionLiteralSupport {
+                    code_action_kind: lsp_types::CodeActionKindLiteralSupport {
+                        value_set: [
+                            "",
+                            "quickfix",
+                            "refactor",
+                            "refactor.extract",
+                            "refactor.inline",
+                            "refactor.rewrite",
+                            "source",
+                            "source.organizeImports",
+                        ]
+                        .map(String::from)
+                        .to_vec(),
+                    },
+                }),
+                resolve_support: Some(lsp_types::CodeActionCapabilityResolveSupport {
+                    properties: vec!["edit".into()],
+                }),
+                data_support: Some(true),
+                ..Default::default()
+            }),
             ..Default::default()
         }),
         workspace: Some(WorkspaceClientCapabilities {
+            apply_edit: Some(true),
+            symbol: Some(lsp_types::WorkspaceSymbolClientCapabilities::default()),
+            execute_command: Some(lsp_types::DynamicRegistrationClientCapabilities::default()),
             workspace_edit: Some(WorkspaceEditClientCapabilities {
                 document_changes: Some(true),
                 ..Default::default()
@@ -359,6 +459,14 @@ fn reader_loop(
             // Server -> client request: answer so the server never waits on us.
             (Some(id), Some(method)) => {
                 let result = match method.as_str() {
+                    "workspace/applyEdit" => {
+                        let files =
+                            serde_json::from_value::<WorkspaceEdit>(msg["params"]["edit"].clone())
+                                .map(workspace_edit_files)
+                                .unwrap_or_default();
+                        let _ = tx.send(LspEvent::ApplyEdit { files });
+                        json!({ "applied": true })
+                    }
                     "workspace/configuration" => {
                         let n = msg["params"]["items"].as_array().map_or(0, Vec::len);
                         Value::Array(vec![Value::Null; n])
@@ -474,7 +582,73 @@ fn handle_response(
                 locations,
             })
         }
-        Pending::Shutdown => None,
+        Pending::Formatting => {
+            let edits = parse::<Vec<TextEdit>>(result).unwrap_or_default();
+            Some(LspEvent::Formatting { request: id, edits })
+        }
+        Pending::CodeAction => {
+            let actions = parse::<Vec<CodeActionOrCommand>>(result).unwrap_or_default();
+            Some(LspEvent::CodeActions {
+                request: id,
+                actions,
+            })
+        }
+        Pending::CodeActionResolve => Some(LspEvent::CodeActionResolved {
+            request: id,
+            action: parse::<CodeAction>(result).map(Box::new),
+        }),
+        Pending::WorkspaceSymbol => {
+            let symbols = parse::<WorkspaceSymbolResponse>(result)
+                .map(symbol_hits)
+                .unwrap_or_default();
+            Some(LspEvent::WorkspaceSymbols {
+                request: id,
+                symbols,
+            })
+        }
+        Pending::ExecuteCommand | Pending::Shutdown => None,
+    }
+}
+
+/// A workspace symbol, flattened from either response shape.
+#[derive(Debug, Clone)]
+pub struct SymbolHit {
+    pub name: String,
+    pub kind: SymbolKind,
+    pub container: Option<String>,
+    pub uri: Uri,
+    /// `None` when the server only knows the file (resolve lazily).
+    pub position: Option<Position>,
+}
+
+fn symbol_hits(resp: WorkspaceSymbolResponse) -> Vec<SymbolHit> {
+    match resp {
+        WorkspaceSymbolResponse::Flat(infos) => infos
+            .into_iter()
+            .map(|s| SymbolHit {
+                name: s.name,
+                kind: s.kind,
+                container: s.container_name,
+                uri: s.location.uri,
+                position: Some(s.location.range.start),
+            })
+            .collect(),
+        WorkspaceSymbolResponse::Nested(syms) => syms
+            .into_iter()
+            .map(|s| {
+                let (uri, position) = match s.location {
+                    OneOf::Left(l) => (l.uri, Some(l.range.start)),
+                    OneOf::Right(w) => (w.uri, None),
+                };
+                SymbolHit {
+                    name: s.name,
+                    kind: s.kind,
+                    container: s.container_name,
+                    uri,
+                    position,
+                }
+            })
+            .collect(),
     }
 }
 

@@ -391,9 +391,28 @@ impl PhorgeApp {
             }
             return;
         }
+        let (places, nfiles, failures) = self.apply_file_edits(files);
+        let mut msg = format!(
+            "Renamed {places} occurrence(s) in {nfiles} file(s): review, then Save All (Ctrl+Shift+S)"
+        );
+        if !failures.is_empty() {
+            msg.push_str(&format!("; failed: {}", failures.join(", ")));
+        }
+        self.notify(msg);
+    }
+
+    /// Applies per-file LSP text edits to editor buffers (opening files as
+    /// needed, left unsaved for review). Returns (edits, files, failures).
+    pub(super) fn apply_file_edits(
+        &mut self,
+        files: Vec<(Uri, Vec<TextEdit>)>,
+    ) -> (usize, usize, Vec<String>) {
         let active = self.docs.get(self.active).map(|d| d.doc.id);
         let (mut places, mut nfiles, mut failures) = (0, 0, Vec::new());
         for (u, edits) in files {
+            if edits.is_empty() {
+                continue;
+            }
             let Some(path) = uri::to_path(&u) else {
                 continue;
             };
@@ -407,18 +426,8 @@ impl PhorgeApp {
                 failures.push(path.display().to_string());
                 continue;
             };
-            let idx = LineIndex::new(&od.doc.text);
-            let text = &od.doc.text;
-            let byte_edits: Vec<(Range<usize>, String)> = edits
-                .iter()
-                .map(|e| {
-                    let s = idx.lsp_to_byte(text, e.range.start.line, e.range.start.character);
-                    let t = idx.lsp_to_byte(text, e.range.end.line, e.range.end.character);
-                    (s..t, e.new_text.clone())
-                })
-                .collect();
-            let n = byte_edits.len();
-            match apply_edits(text, byte_edits) {
+            let n = edits.len();
+            match lsp_edits_to_text(&od.doc.text, &edits) {
                 Ok(new_text) => {
                     od.set_text(new_text);
                     places += n;
@@ -427,17 +436,11 @@ impl PhorgeApp {
                 Err(e) => failures.push(format!("{}: {e}", path.display())),
             }
         }
-        // Return to the document the rename started from.
+        // Stay on the document the operation started from.
         if let Some(i) = active.and_then(|id| self.docs.iter().position(|d| d.doc.id == id)) {
             self.active = i;
         }
-        let mut msg = format!(
-            "Renamed {places} occurrence(s) in {nfiles} file(s): review, then Save All (Ctrl+Shift+S)"
-        );
-        if !failures.is_empty() {
-            msg.push_str(&format!("; failed: {}", failures.join(", ")));
-        }
-        self.notify(msg);
+        (places, nfiles, failures)
     }
 
     /// Offline fallback: renames a local variable within its function.
@@ -464,6 +467,20 @@ impl PhorgeApp {
             Err(_) => false,
         }
     }
+}
+
+/// Applies LSP edits (line/UTF-16 positions) to `text`.
+pub(super) fn lsp_edits_to_text(text: &str, edits: &[TextEdit]) -> Result<String, String> {
+    let idx = LineIndex::new(text);
+    let byte_edits: Vec<(Range<usize>, String)> = edits
+        .iter()
+        .map(|e| {
+            let s = idx.lsp_to_byte(text, e.range.start.line, e.range.start.character);
+            let t = idx.lsp_to_byte(text, e.range.end.line, e.range.end.character);
+            (s..t, e.new_text.clone())
+        })
+        .collect();
+    apply_edits(text, byte_edits)
 }
 
 /// The identifier (with a leading `$` for variables) touching `byte`,

@@ -48,6 +48,7 @@ pub fn show(
                     ui.checkbox(&mut s.editor.auto_close_brackets, "Auto-close brackets and quotes");
                     ui.checkbox(&mut s.editor.trim_trailing_whitespace_on_save, "Trim trailing whitespace on save");
                     ui.checkbox(&mut s.editor.ensure_final_newline_on_save, "Ensure final newline on save");
+                    ui.checkbox(&mut s.editor.format_on_save, "Reformat PHP on save (language server)");
                     ui.horizontal(|ui| {
                         ui.label("Right margin guide (0 = off)");
                         ui.add(DragValue::new(&mut s.editor.ruler_column).range(0..=400));

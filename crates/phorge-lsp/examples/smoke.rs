@@ -32,6 +32,8 @@ fn main() -> anyhow::Result<()> {
                 client.hover(&u, line, col.saturating_sub(1))?;
                 client.rename(&u, line, col.saturating_sub(1), "welcome")?;
                 client.references(&u, line, col.saturating_sub(1))?;
+                client.formatting(&u, 4, true)?;
+                client.workspace_symbols("User")?;
             }
             LspEvent::Completion { items, .. } => {
                 println!(
@@ -79,9 +81,21 @@ fn main() -> anyhow::Result<()> {
             }
             LspEvent::Exited(r) => anyhow::bail!("exited: {r}"),
             LspEvent::Log(l) if l.contains("failed") => println!("log: {l}"),
+            LspEvent::Formatting { edits, .. } => {
+                println!("formatting: {} edit(s)", edits.len());
+                stage += 1;
+            }
+            LspEvent::WorkspaceSymbols { symbols, .. } => {
+                println!(
+                    "workspace symbols: {:?}",
+                    symbols.iter().map(|s| &s.name).collect::<Vec<_>>()
+                );
+                stage += 1;
+            }
             LspEvent::Log(_) => {}
+            _ => {}
         }
-        if stage == 5 {
+        if stage == 7 {
             return Ok(());
         }
     }

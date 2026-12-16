@@ -12,6 +12,7 @@ use phorge_core::{Document, DocumentId, ProjectTree, SearchOptions};
 use phorge_lsp::lsp_types::{CompletionItem, CompletionTextEdit, Diagnostic, DiagnosticSeverity};
 use phorge_lsp::{LspClient, LspEvent, uri};
 
+mod lsp_actions;
 mod refactor;
 mod references;
 
@@ -19,7 +20,7 @@ use crate::editor::{Diag, EditorStyle, OpenDoc, Severity, popup_anchor};
 use crate::find_bar::{FindBar, FindKey};
 
 type FindCache = (DocumentId, i32, FindKey);
-use crate::palette::{Palette, PaletteData, PaletteResult};
+use crate::palette::{Palette, PaletteData, PaletteResult, WsSymbol};
 use crate::panels::{self, BottomTab, FindPanelAction, FindState, Problem, References};
 use crate::settings_ui::{self, SettingsAction};
 use crate::tasks::{self, TaskEvent};
@@ -93,6 +94,15 @@ pub struct PhorgeApp {
     replace_plan: Option<refactor::ReplacePlan>,
     references: References,
     pending_references: Option<references::PendingReferences>,
+    pending_format: Option<lsp_actions::PendingFormat>,
+    pending_code_actions: Option<(i64, DocumentId)>,
+    pending_resolve: Option<i64>,
+    code_action_menu: Option<lsp_actions::CodeActionMenu>,
+    /// Workspace symbols: last `#` query, server results, offline index.
+    ws_query: String,
+    ws_results: Vec<WsSymbol>,
+    pending_ws: Option<i64>,
+    symbol_index: Vec<WsSymbol>,
 }
 
 impl PhorgeApp {
@@ -151,6 +161,14 @@ impl PhorgeApp {
             replace_plan: None,
             references: References::default(),
             pending_references: None,
+            pending_format: None,
+            pending_code_actions: None,
+            pending_resolve: None,
+            code_action_menu: None,
+            ws_query: String::new(),
+            ws_results: Vec::new(),
+            pending_ws: None,
+            symbol_index: Vec::new(),
         };
         app.reload_config_dependents(&cc.egui_ctx);
 
@@ -248,6 +266,8 @@ impl PhorgeApp {
             &self.settings.project.excluded_dirs,
             self.settings.project.max_files,
         );
+        self.symbol_index.clear();
+        tasks::index_symbols(self.tasks_tx.clone(), tree.files.clone());
         self.project = Some(Project { root, tree });
         self.start_lsp();
     }
@@ -259,6 +279,7 @@ impl PhorgeApp {
                 &self.settings.project.excluded_dirs,
                 self.settings.project.max_files,
             );
+            tasks::index_symbols(self.tasks_tx.clone(), p.tree.files.clone());
         }
     }
 
@@ -327,6 +348,9 @@ impl PhorgeApp {
             self.last_config_poll = 0.0;
             self.poll_config(ctx);
         }
+        if is_php && self.project.is_some() {
+            tasks::index_symbols(self.tasks_tx.clone(), vec![path.clone()]);
+        }
         self.notify(format!("Saved {}", path.display()));
         true
     }
@@ -394,7 +418,7 @@ impl PhorgeApp {
         }
     }
 
-    fn poll_lsp(&mut self) {
+    fn poll_lsp(&mut self, ctx: &Context) {
         let Some(lsp) = &mut self.lsp else { return };
         let events: Vec<LspEvent> = lsp.rx.try_iter().collect();
         for ev in events {
@@ -477,6 +501,22 @@ impl PhorgeApp {
                     }
                 }
                 LspEvent::Rename { request, files } => self.on_rename_result(request, files),
+                LspEvent::Formatting { request, edits } => self.on_formatting(ctx, request, edits),
+                LspEvent::CodeActions { request, actions } => {
+                    self.on_code_actions(request, actions)
+                }
+                LspEvent::CodeActionResolved { request, action } => {
+                    self.on_code_action_resolved(request, action);
+                }
+                LspEvent::WorkspaceSymbols { request, symbols } => {
+                    self.on_workspace_symbols(request, symbols);
+                }
+                LspEvent::ApplyEdit { files } => {
+                    let (_, _, failures) = self.apply_file_edits(files);
+                    if !failures.is_empty() {
+                        self.notify(format!("Server edit failed for {}", failures.join(", ")));
+                    }
+                }
                 LspEvent::References { request, locations } => {
                     self.on_references_result(request, locations);
                 }
@@ -840,7 +880,12 @@ impl PhorgeApp {
                 }
             }
             "file.save" => {
-                self.save_doc(self.active, ctx);
+                let php = self.docs.get(self.active).is_some_and(|d| d.doc.is_php());
+                if self.settings.editor.format_on_save && php {
+                    self.format_active(ctx, true);
+                } else {
+                    self.save_doc(self.active, ctx);
+                }
             }
             "file.save_as" => {
                 if let Some(od) = self.active_doc()
@@ -945,6 +990,9 @@ impl PhorgeApp {
             "find.prev" => self.find_step(false),
             "refactor.rename" => self.start_rename(),
             "navigate.references" => self.find_references(),
+            "navigate.workspace_symbol" => self.palette.open("#"),
+            "editor.format" => self.format_active(ctx, false),
+            "editor.code_actions" => self.request_code_actions(),
             "view.project_panel" => toggle(&mut self.settings.ui.show_project_panel),
             "view.structure_panel" => toggle(&mut self.settings.ui.show_structure_panel),
             "view.bottom_panel" => toggle(&mut self.settings.ui.show_bottom_panel),
@@ -985,6 +1033,11 @@ impl PhorgeApp {
         let events: Vec<TaskEvent> = self.tasks_rx.try_iter().collect();
         for ev in events {
             match ev {
+                TaskEvent::SymbolsIndexed { files, symbols } => {
+                    let files: std::collections::HashSet<PathBuf> = files.into_iter().collect();
+                    self.symbol_index.retain(|s| !files.contains(&s.path));
+                    self.symbol_index.extend(symbols);
+                }
                 TaskEvent::ReferencesDone { symbol, result } => {
                     self.on_reference_search(symbol, result)
                 }
@@ -1123,6 +1176,8 @@ impl PhorgeApp {
                         "find.prev",
                         "refactor.rename",
                         "navigate.references",
+                        "editor.code_actions",
+                        "editor.format",
                         "editor.complete",
                         "editor.duplicate_line",
                         "editor.delete_line",
@@ -1137,6 +1192,7 @@ impl PhorgeApp {
                         "navigate.file",
                         "navigate.symbol",
                         "navigate.line",
+                        "navigate.workspace_symbol",
                         "navigate.definition",
                         "editor.hover",
                     ] {
@@ -1569,7 +1625,7 @@ impl PhorgeApp {
 impl eframe::App for PhorgeApp {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.poll_config(ctx);
-        self.poll_lsp();
+        self.poll_lsp(ctx);
         self.poll_tasks();
 
         if ctx.input(|i| i.viewport().close_requested())
@@ -1582,6 +1638,7 @@ impl eframe::App for PhorgeApp {
 
         self.handle_shortcuts(ctx);
         if !self.palette.is_open() {
+            self.handle_code_action_keys(ctx);
             self.handle_completion_keys(ctx);
         }
 
@@ -1596,6 +1653,8 @@ impl eframe::App for PhorgeApp {
         self.central(ctx);
 
         self.show_completion_popup(ctx);
+        self.show_code_action_menu(ctx);
+        self.update_workspace_symbol_query();
         self.show_hover(ctx);
         let outline: &[phorge_syntax::OutlineItem] =
             self.docs.get(self.active).map_or(&[], |d| &d.outline);
@@ -1604,6 +1663,7 @@ impl eframe::App for PhorgeApp {
             root: self.project.as_ref().map(|p| p.root.as_path()),
             outline,
             keymap: &self.keymap,
+            workspace_symbols: [&self.ws_results, &self.symbol_index],
         };
         if let Some(result) = self.palette.show(ctx, &data) {
             match result {
@@ -1612,6 +1672,7 @@ impl eframe::App for PhorgeApp {
                 PaletteResult::Symbol(b) => {
                     self.active_doc().into_iter().for_each(|d| d.goto_byte(b))
                 }
+                PaletteResult::Location(path, line) => self.goto(&path, line),
                 PaletteResult::Line(l) => {
                     self.active_doc().into_iter().for_each(|d| d.goto_line(l))
                 }
@@ -1644,7 +1705,10 @@ impl eframe::App for PhorgeApp {
             || self.find.running
             || self.pending_completion.is_some()
             || self.pending_rename.is_some()
-            || self.references.running;
+            || self.references.running
+            || self.pending_format.is_some()
+            || self.pending_code_actions.is_some()
+            || self.pending_ws.is_some();
         if busy || self.status.is_some() {
             ctx.request_repaint_after(Duration::from_millis(150));
         }

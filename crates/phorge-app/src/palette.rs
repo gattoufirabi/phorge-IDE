@@ -15,6 +15,18 @@ pub enum PaletteResult {
     File(PathBuf),
     Symbol(usize),
     Line(usize),
+    /// A workspace symbol: file and zero-based line.
+    Location(PathBuf, usize),
+}
+
+/// A symbol anywhere in the project (from the offline index or the server).
+#[derive(Debug, Clone)]
+pub struct WsSymbol {
+    pub name: String,
+    pub kind: &'static str,
+    pub container: String,
+    pub path: PathBuf,
+    pub line: usize,
 }
 
 #[derive(Default)]
@@ -30,6 +42,8 @@ pub struct PaletteData<'a> {
     pub root: Option<&'a Path>,
     pub outline: &'a [OutlineItem],
     pub keymap: &'a Keymap,
+    /// Server results for the current `#` query, then the offline index.
+    pub workspace_symbols: [&'a [WsSymbol]; 2],
 }
 
 struct Entry {
@@ -50,6 +64,11 @@ impl Palette {
 
     pub fn is_open(&self) -> bool {
         self.open
+    }
+
+    /// The current query while the palette is open.
+    pub fn query(&self) -> Option<&str> {
+        self.open.then_some(self.query.as_str())
     }
 
     pub fn show(&mut self, ctx: &Context, data: &PaletteData<'_>) -> Option<PaletteResult> {
@@ -91,7 +110,7 @@ impl Palette {
                     let edit = ui.add(
                         TextEdit::singleline(&mut self.query)
                             .desired_width(f32::INFINITY)
-                            .hint_text("File name   ·   > command   ·   @ symbol   ·   : line"),
+                            .hint_text("File name  ·  > command  ·  @ symbol in file  ·  # symbol in project  ·  : line"),
                     );
                     if std::mem::take(&mut self.focus) {
                         edit.request_focus();
@@ -159,6 +178,29 @@ impl Palette {
                             .unwrap_or_default(),
                         score: fuzzy_score(c.label, q)?,
                         result: PaletteResult::Command(c.id),
+                    })
+                })
+                .collect()
+        } else if let Some(q) = q.strip_prefix('#') {
+            let q = q.trim();
+            if q.is_empty() {
+                return Vec::new();
+            }
+            let mut seen = std::collections::HashSet::new();
+            data.workspace_symbols
+                .iter()
+                .flat_map(|list| list.iter())
+                .filter(|s| seen.insert((s.path.clone(), s.line, s.name.clone())))
+                .filter_map(|s| {
+                    let rel = data
+                        .root
+                        .and_then(|r| s.path.strip_prefix(r).ok())
+                        .unwrap_or(&s.path);
+                    Some(Entry {
+                        label: format!("{} {}", s.kind, s.name),
+                        detail: format!("{}  {}:{}", s.container, rel.display(), s.line + 1),
+                        score: fuzzy_score(&s.name, q)?,
+                        result: PaletteResult::Location(s.path.clone(), s.line),
                     })
                 })
                 .collect()
