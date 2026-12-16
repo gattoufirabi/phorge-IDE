@@ -166,6 +166,35 @@ impl PhorgeApp {
         }
     }
 
+    /// Lists file:line places (1-based lines) in the References panel.
+    pub(super) fn show_places(
+        &mut self,
+        symbol: String,
+        source: &'static str,
+        places: &[(PathBuf, usize)],
+    ) {
+        let mut sources = Sources::default();
+        let mut items: Vec<RefItem> = places
+            .iter()
+            .filter_map(|(path, line)| {
+                let text = sources.text(self, path)?;
+                let start = LineIndex::new(text)
+                    .line_start(line.saturating_sub(1))
+                    .unwrap_or(0);
+                let lead =
+                    text[start..].len() - text[start..].trim_start_matches([' ', '\t']).len();
+                Some(item_at(path, text, start + lead))
+            })
+            .collect();
+        sort_dedup(&mut items);
+        self.show_references(References {
+            symbol,
+            source,
+            items,
+            running: false,
+        });
+    }
+
     fn show_references(&mut self, refs: References) {
         self.references = refs;
         self.settings.ui.show_bottom_panel = true;

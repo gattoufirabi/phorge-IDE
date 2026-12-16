@@ -23,6 +23,7 @@ class UserController
 
     public function store()
     {
+        // Ctrl+click the route name to open its controller action.
         return redirect()->route('users.index');
     }
 }

@@ -15,6 +15,7 @@ use crate::tasks::{TaskEvent, no_window};
 pub enum Framework {
     Laravel,
     Symfony,
+    WordPress,
 }
 
 impl Framework {
@@ -22,6 +23,7 @@ impl Framework {
         match self {
             Self::Laravel => "Laravel",
             Self::Symfony => "Symfony",
+            Self::WordPress => "WordPress",
         }
     }
 
@@ -30,6 +32,7 @@ impl Framework {
         match self {
             Self::Laravel => "artisan",
             Self::Symfony => "bin/console",
+            Self::WordPress => "wp",
         }
     }
 }
@@ -56,6 +59,49 @@ pub type RouteList = Result<(Vec<Route>, Option<String>), String>;
 pub enum FrameworkResult {
     Routes(RouteList),
     Commands(Result<Vec<ConsoleCommand>, String>),
+    Models(Vec<Model>),
+    Services(Result<Vec<Service>, String>),
+    Hooks(Vec<Hook>),
+}
+
+/// An Eloquent model found in `app/Models` (or `app/`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Model {
+    pub class: String,
+    pub file: PathBuf,
+    pub table: String,
+    /// (method, relation kind, related class).
+    pub relations: Vec<(String, String, String)>,
+}
+
+/// A Symfony container service.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Service {
+    pub id: String,
+    pub class: String,
+    pub public: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookUse {
+    /// `add_action` / `add_filter`.
+    Registers,
+    /// `do_action` / `apply_filters`.
+    Fires,
+}
+
+/// One WordPress hook call site.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hook {
+    pub name: String,
+    pub kind: HookUse,
+    /// `action` or `filter`.
+    pub filter: bool,
+    pub file: PathBuf,
+    /// 1-based.
+    pub line: usize,
+    /// The callback (for registrations), as written.
+    pub callback: String,
 }
 
 /// A place to open: a file and an optional text to find in it.
@@ -79,6 +125,8 @@ pub fn detect(root: &Path) -> Option<Framework> {
         Some(Framework::Laravel)
     } else if root.join("bin").join("console").is_file() || requires("symfony/framework-bundle") {
         Some(Framework::Symfony)
+    } else if is_wordpress(root) {
+        Some(Framework::WordPress)
     } else {
         None
     }
@@ -230,6 +278,9 @@ pub fn string_target(
     }
     match fw {
         Some(Framework::Laravel) => {
+            if called("route(") || called("to_route(") || called("->route(") {
+                return route_target(root, lit);
+            }
             if called("env(") {
                 return file(root.join(".env")).map(|t| Target {
                     needle: Some(format!("{lit}=")),
@@ -292,8 +343,329 @@ pub fn string_target(
             }
             None
         }
-        None => None,
+        Some(Framework::WordPress) | None => None,
     }
+}
+
+// ----- Laravel route names and models ---------------------------------------------
+
+/// `route('users.index')`: the route's controller, else its definition.
+fn route_target(root: &Path, name: &str) -> Option<Target> {
+    let route = scan_laravel_routes(root)
+        .into_iter()
+        .find(|r| r.name == name)?;
+    controller_target(root, &route.action).or_else(|| {
+        let dir = std::fs::read_dir(root.join("routes")).ok()?;
+        dir.flatten()
+            .map(|e| e.path())
+            .find(|p| {
+                std::fs::read_to_string(p).is_ok_and(|t| t.contains(&format!("name('{name}')")))
+            })
+            .map(|path| Target {
+                path,
+                needle: Some(format!("name('{name}')")),
+            })
+    })
+}
+
+/// Laravel's default table name: snake_case plural of the class.
+pub fn table_name(class: &str) -> String {
+    let mut snake = String::new();
+    for (i, c) in class.chars().enumerate() {
+        if c.is_uppercase() {
+            if i > 0 {
+                snake.push('_');
+            }
+            snake.extend(c.to_lowercase());
+        } else {
+            snake.push(c);
+        }
+    }
+    let vowel = |c: char| "aeiou".contains(c);
+    if let Some(stem) = snake
+        .strip_suffix('y')
+        .filter(|s| s.chars().last().is_some_and(|c| !vowel(c)))
+    {
+        format!("{stem}ies")
+    } else if ["s", "x", "z", "ch", "sh"]
+        .iter()
+        .any(|e| snake.ends_with(e))
+    {
+        format!("{snake}es")
+    } else {
+        format!("{snake}s")
+    }
+}
+
+/// Eloquent models: classes extending `Model` / `Authenticatable` under `app/`.
+pub fn scan_models(root: &Path) -> Vec<Model> {
+    let mut files = Vec::new();
+    collect_php(&root.join("app"), &mut files, 4);
+    let mut out: Vec<Model> = files
+        .into_iter()
+        .filter_map(|file| {
+            let text = std::fs::read_to_string(&file).ok()?;
+            let class_at = text.find("class ")?;
+            let decl = &text[class_at
+                ..text[class_at..]
+                    .find('{')
+                    .map_or(text.len(), |i| class_at + i)];
+            if ![
+                "extends Model",
+                "extends Authenticatable",
+                "extends Pivot",
+                "extends \\Illuminate",
+            ]
+            .iter()
+            .any(|e| decl.contains(e))
+            {
+                return None;
+            }
+            let class: String = decl[6..]
+                .trim_start()
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            let table = text
+                .find("$table")
+                .and_then(|i| {
+                    quoted_strings(&text[i..text[i..].find(';').map_or(text.len(), |e| i + e)])
+                        .first()
+                        .map(|s| (*s).to_owned())
+                })
+                .unwrap_or_else(|| table_name(&class));
+            let mut relations = Vec::new();
+            for (i, _) in text.match_indices("return $this->") {
+                let rest = &text[i + 14..];
+                let kind: String = rest.chars().take_while(char::is_ascii_alphabetic).collect();
+                if ![
+                    "hasOne",
+                    "hasMany",
+                    "belongsTo",
+                    "belongsToMany",
+                    "morphTo",
+                    "morphMany",
+                    "morphOne",
+                    "hasManyThrough",
+                    "hasOneThrough",
+                    "morphToMany",
+                ]
+                .contains(&kind.as_str())
+                {
+                    continue;
+                }
+                let related: String = rest[kind.len()..]
+                    .trim_start_matches('(')
+                    .chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '\\')
+                    .collect();
+                // The method this return belongs to.
+                let method = text[..i]
+                    .rfind("function ")
+                    .map(|f| {
+                        text[f + 9..]
+                            .chars()
+                            .take_while(|c| c.is_alphanumeric() || *c == '_')
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                relations.push((
+                    method,
+                    kind,
+                    related.rsplit('\\').next().unwrap_or("").to_owned(),
+                ));
+            }
+            Some(Model {
+                class,
+                file,
+                table,
+                relations,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a.class.cmp(&b.class));
+    out
+}
+
+fn collect_php(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            if depth > 0
+                && !p.file_name().is_some_and(|n| {
+                    n == "vendor" || n == "node_modules" || n.to_string_lossy().starts_with('.')
+                })
+            {
+                collect_php(&p, out, depth - 1);
+            }
+        } else if p.extension().is_some_and(|x| x == "php") {
+            out.push(p);
+        }
+    }
+}
+
+pub fn load_models(tx: &Sender<TaskEvent>, root: PathBuf) {
+    let tx = tx.clone();
+    thread::spawn(move || {
+        let _ = tx.send(TaskEvent::Framework(FrameworkResult::Models(scan_models(
+            &root,
+        ))));
+    });
+}
+
+// ----- Symfony services ------------------------------------------------------------
+
+pub fn parse_services(json: &str) -> Option<Vec<Service>> {
+    let v: Value = serde_json::from_str(json_start(json)).ok()?;
+    let mut out: Vec<Service> = v["definitions"]
+        .as_object()?
+        .iter()
+        .map(|(id, d)| Service {
+            id: id.clone(),
+            class: d["class"].as_str().unwrap_or("").to_owned(),
+            public: d["public"].as_bool().unwrap_or(false),
+        })
+        .collect();
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    Some(out)
+}
+
+pub fn load_services(
+    tx: &Sender<TaskEvent>,
+    root: PathBuf,
+    php: String,
+    interp: crate::interpreter::Interp,
+) {
+    let tx = tx.clone();
+    thread::spawn(move || {
+        let res = console_cmd(
+            &root,
+            &php,
+            Framework::Symfony,
+            &["debug:container", "--format=json"],
+            &interp,
+        )
+        .and_then(|j| parse_services(&j).ok_or_else(|| "unreadable service list".to_owned()));
+        let _ = tx.send(TaskEvent::Framework(FrameworkResult::Services(res)));
+    });
+}
+
+// ----- WordPress hooks -------------------------------------------------------------
+
+/// A WordPress site, or a plugin / theme folder.
+pub fn is_wordpress(root: &Path) -> bool {
+    if root.join("wp-config.php").is_file()
+        || root.join("wp-load.php").is_file()
+        || root.join("wp-content").is_dir()
+    {
+        return true;
+    }
+    let header = |p: PathBuf, key: &str| {
+        std::fs::read_to_string(p)
+            .is_ok_and(|t| t.chars().take(4000).collect::<String>().contains(key))
+    };
+    if header(root.join("style.css"), "Theme Name:") {
+        return true;
+    }
+    std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|e| {
+            e.path().extension().is_some_and(|x| x == "php") && header(e.path(), "Plugin Name:")
+        })
+}
+
+const HOOK_FNS: [(&str, HookUse, bool); 8] = [
+    ("add_action(", HookUse::Registers, false),
+    ("add_filter(", HookUse::Registers, true),
+    ("do_action(", HookUse::Fires, false),
+    ("do_action_ref_array(", HookUse::Fires, false),
+    ("apply_filters(", HookUse::Fires, true),
+    ("apply_filters_ref_array(", HookUse::Fires, true),
+    ("remove_action(", HookUse::Registers, false),
+    ("remove_filter(", HookUse::Registers, true),
+];
+
+/// Hook call sites in one file (literal hook names only).
+pub fn hooks_in(text: &str, file: &Path) -> Vec<Hook> {
+    let mut out = Vec::new();
+    for (fname, kind, filter) in HOOK_FNS {
+        for (i, _) in text.match_indices(fname) {
+            // Skip method calls and longer names (e.g. my_add_action().
+            let prev = text[..i].chars().next_back();
+            if prev.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '>' || c == ':') {
+                continue;
+            }
+            let args = &text[i + fname.len()..];
+            let args = &args[..args.find(';').unwrap_or(args.len()).min(400)];
+            let trimmed = args.trim_start();
+            if !trimmed.starts_with(['\'', '"']) {
+                continue; // dynamic hook name
+            }
+            let Some(name) = quoted_strings(trimmed).first().map(|s| (*s).to_owned()) else {
+                continue;
+            };
+            let callback = if kind == HookUse::Registers {
+                let after = &trimmed[name.len() + 2..];
+                after
+                    .trim_start()
+                    .trim_start_matches(',')
+                    .trim()
+                    .trim_end_matches(')')
+                    .split(',')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_owned()
+            } else {
+                String::new()
+            };
+            let line = text[..i].matches('\n').count() + 1;
+            out.push(Hook {
+                name,
+                kind,
+                filter,
+                file: file.to_path_buf(),
+                line,
+                callback,
+            });
+        }
+    }
+    out.sort_by_key(|h| h.line);
+    out
+}
+
+pub fn load_hooks(tx: &Sender<TaskEvent>, files: Vec<PathBuf>) {
+    let tx = tx.clone();
+    thread::spawn(move || {
+        let mut hooks: Vec<Hook> = files
+            .iter()
+            .filter(|p| p.extension().is_some_and(|x| x == "php"))
+            .filter_map(|p| Some(hooks_in(&std::fs::read_to_string(p).ok()?, p)))
+            .flatten()
+            .collect();
+        hooks.sort_by(|a, b| {
+            a.name
+                .cmp(&b.name)
+                .then(a.file.cmp(&b.file))
+                .then(a.line.cmp(&b.line))
+        });
+        let _ = tx.send(TaskEvent::Framework(FrameworkResult::Hooks(hooks)));
+    });
+}
+
+/// A hook name under the caret inside a hook call, for "find usages".
+pub fn hook_at(text: &str, byte: usize) -> Option<String> {
+    let (lit, before) = literal_at(text, byte)?;
+    let before = before.trim_end();
+    HOOK_FNS
+        .iter()
+        .any(|(f, ..)| before.ends_with(f))
+        .then(|| lit.to_owned())
 }
 
 // ----- routes and commands ----------------------------------------------------
@@ -351,6 +723,7 @@ pub fn load_routes(
                     |j| parse_symfony_routes(&j).ok_or_else(|| "unreadable route list".to_owned()),
                 )
             }
+            Framework::WordPress => Err("WordPress has no route list".to_owned()),
         };
         let res = match (res, fw) {
             (Ok(r), _) => Ok((r, None)),
@@ -563,8 +936,11 @@ mod tests {
     use super::*;
 
     fn project(files: &[(&str, &str)]) -> PathBuf {
-        let root =
-            std::env::temp_dir().join(format!("phorge-fw-{}-{}", std::process::id(), files.len()));
+        let root = {
+            static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            std::env::temp_dir().join(format!("phorge-fw-{}-{n}", std::process::id()))
+        };
         let _ = std::fs::remove_dir_all(&root);
         for (p, text) in files {
             let path = root.join(p);
@@ -637,6 +1013,98 @@ mod tests {
         assert_eq!(routes[0].name, "users.index");
         assert!(controller_target(&root, &routes[0].action).is_some());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn models_routes_hooks_and_services() {
+        assert_eq!(table_name("User"), "users");
+        assert_eq!(table_name("BlogCategory"), "blog_categories");
+        assert_eq!(table_name("Address"), "addresses");
+        assert_eq!(table_name("Key"), "keys");
+        let root = project(&[
+            ("artisan", ""),
+            (
+                "composer.json",
+                r#"{"autoload":{"psr-4":{"App\\":"app/"}}}"#,
+            ),
+            (
+                "app/Models/User.php",
+                "<?php\nnamespace App\\Models;\nclass User extends Authenticatable\n{\n    public function posts()\n    {\n        return $this->hasMany(Post::class);\n    }\n}\n",
+            ),
+            (
+                "app/Models/Post.php",
+                "<?php\nclass Post extends Model\n{\n    protected $table = 'blog_posts';\n    public function author() { return $this->belongsTo(\\App\\Models\\User::class, 'user_id'); }\n}\n",
+            ),
+            ("app/Services/Mailer.php", "<?php\nclass Mailer {}\n"),
+            (
+                "app/Http/Controllers/UserController.php",
+                "<?php class UserController { public function index() {} }",
+            ),
+            (
+                "routes/web.php",
+                "<?php\nuse App\\Http\\Controllers\\UserController;\nRoute::get('/users', [UserController::class, 'index'])->name('users.index');\nRoute::get('/', fn () => 'hi')->name('home');\n",
+            ),
+        ]);
+        let models = scan_models(&root);
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].class, "Post");
+        assert_eq!(models[0].table, "blog_posts");
+        assert_eq!(
+            models[0].relations,
+            vec![(
+                "author".to_owned(),
+                "belongsTo".to_owned(),
+                "User".to_owned()
+            )]
+        );
+        assert_eq!(models[1].table, "users");
+        assert_eq!(
+            models[1].relations[0],
+            ("posts".to_owned(), "hasMany".to_owned(), "Post".to_owned())
+        );
+        let fw = Some(Framework::Laravel);
+        let t = "return redirect()->route('users.index');";
+        assert_eq!(
+            string_target(fw, &root, t, 30).unwrap().needle.as_deref(),
+            Some("function index")
+        );
+        let t = "route('home')";
+        let target = string_target(fw, &root, t, 8).unwrap();
+        assert!(
+            target.path.ends_with("web.php") && target.needle.as_deref() == Some("name('home')")
+        );
+
+        let text = "<?php\nadd_action('init', 'my_setup');\nadd_filter( \"the_title\", [$this, 'title'], 10, 2 );\n$x->add_action('no', 'x');\ndo_action('init');\ndo_action($dynamic);\napply_filters('the_title', $t);\n";
+        let hooks = hooks_in(text, Path::new("p.php"));
+        let names: Vec<(&str, HookUse, usize)> = hooks
+            .iter()
+            .map(|h| (h.name.as_str(), h.kind, h.line))
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                ("init", HookUse::Registers, 2),
+                ("the_title", HookUse::Registers, 3),
+                ("init", HookUse::Fires, 5),
+                ("the_title", HookUse::Fires, 7)
+            ]
+        );
+        assert_eq!(hooks[0].callback, "'my_setup'");
+        assert!(hooks[1].filter);
+        assert_eq!(hook_at(text, 18), Some("init".to_owned()));
+        assert_eq!(hook_at(text, 26), None);
+
+        let s = parse_services(r#"{"definitions":{"b.svc":{"class":"App\\B","public":true},"a.svc":{"class":"App\\A","public":false}},"aliases":{}}"#).unwrap();
+        assert_eq!(s[0].id, "a.svc");
+        assert!(s[1].public);
+        let _ = std::fs::remove_dir_all(&root);
+
+        let wp = project(&[
+            ("my-plugin.php", "<?php\n/**\n * Plugin Name: Demo\n */\n"),
+            ("x/y.txt", ""),
+        ]);
+        assert_eq!(detect(&wp), Some(Framework::WordPress));
+        let _ = std::fs::remove_dir_all(&wp);
     }
 
     #[test]
