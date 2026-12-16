@@ -68,6 +68,10 @@ pub fn show(
                         ui.text_edit_singleline(&mut s.php.executable);
                     });
                     ui.checkbox(&mut s.php.lint_on_save, "Lint with php -l on save");
+                    ui.horizontal(|ui| {
+                        ui.label("Composer");
+                        ui.text_edit_singleline(&mut s.php.composer);
+                    });
                 });
                 section(ui, "Terminal & debugger", |ui| {
                     ui.horizontal(|ui| {

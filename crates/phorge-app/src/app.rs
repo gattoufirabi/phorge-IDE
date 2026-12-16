@@ -27,6 +27,7 @@ use crate::panels::{self, BottomTab, FindPanelAction, FindState, Problem, Refere
 use crate::settings_ui::{self, SettingsAction};
 use crate::tasks::{self, TaskEvent};
 use crate::terminal::Terminal;
+use crate::testing::{TestAction, TestScope, TestState};
 use crate::{commands, theme};
 
 struct Project {
@@ -108,6 +109,8 @@ pub struct PhorgeApp {
     debug: debug::DebugState,
     git: GitState,
     terminal: Option<Terminal>,
+    tests: TestState,
+    composer_scripts: Option<Vec<String>>,
 }
 
 impl PhorgeApp {
@@ -176,6 +179,8 @@ impl PhorgeApp {
             debug: debug::DebugState::default(),
             git: GitState::default(),
             terminal: None,
+            tests: TestState::default(),
+            composer_scripts: None,
         };
         app.reload_config_dependents(&cc.egui_ctx);
 
@@ -937,6 +942,98 @@ impl PhorgeApp {
         }
     }
 
+    fn run_tests(&mut self, ctx: &Context, scope: TestScope) {
+        let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
+            return self.notify("Open a project to run its tests".into());
+        };
+        // Save first so the tests see the current code.
+        for i in 0..self.docs.len() {
+            if self.docs[i].doc.is_dirty() && self.docs[i].doc.path.is_some() {
+                self.save_doc(i, ctx);
+            }
+        }
+        self.tests.output.clear();
+        self.tests.running = true;
+        self.tests.last_scope = Some(scope.clone());
+        self.settings.ui.show_bottom_panel = true;
+        self.bottom_tab = BottomTab::Tests;
+        crate::testing::run_tests(&self.tasks_tx, root, &self.settings.php.executable, scope);
+    }
+
+    fn test_scope_at_cursor(&self) -> Option<TestScope> {
+        let od = self.docs.get(self.active)?;
+        let pattern = crate::testing::test_at(&od.doc.text, od.cursor_byte())?;
+        Some(TestScope::Filter {
+            file: od.doc.path.clone(),
+            pattern,
+        })
+    }
+
+    fn composer(&mut self, args: &[&str]) {
+        let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
+            return;
+        };
+        let (program, base) = crate::testing::composer_command(
+            &root,
+            &self.settings.php.composer,
+            &self.settings.php.executable,
+        );
+        self.run_output.clear();
+        self.settings.ui.show_bottom_panel = true;
+        self.bottom_tab = BottomTab::Run;
+        crate::testing::run_composer(&self.tasks_tx, root, program, base, args);
+    }
+
+    fn composer_tab(&mut self, ui: &mut egui::Ui) {
+        let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
+            ui.weak("Open a project to use Composer.");
+            return;
+        };
+        let scripts = self
+            .composer_scripts
+            .get_or_insert_with(|| crate::testing::composer_scripts(&root))
+            .clone();
+        let mut run: Option<Vec<String>> = None;
+        ui.horizontal(|ui| {
+            for (label, args) in [
+                ("install", "install"),
+                ("update", "update"),
+                ("dump-autoload", "dump-autoload"),
+            ] {
+                if ui.button(label).clicked() {
+                    run = Some(vec![args.to_owned()]);
+                }
+            }
+            if ui
+                .button("⟳")
+                .on_hover_text("Reload composer.json")
+                .clicked()
+            {
+                self.composer_scripts = None;
+            }
+        });
+        ui.separator();
+        if scripts.is_empty() {
+            ui.weak("No scripts in composer.json.");
+        }
+        egui::ScrollArea::vertical()
+            .id_salt("composer")
+            .show(ui, |ui| {
+                for name in &scripts {
+                    ui.horizontal(|ui| {
+                        if ui.small_button("▶").clicked() {
+                            run = Some(vec!["run-script".into(), name.clone()]);
+                        }
+                        ui.label(RichText::new(name).monospace());
+                    });
+                }
+            });
+        if let Some(args) = run {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            self.composer(&args);
+        }
+    }
+
     fn show_tab(&mut self, tab: BottomTab) {
         if self.settings.ui.show_bottom_panel && self.bottom_tab == tab {
             self.settings.ui.show_bottom_panel = false;
@@ -1084,6 +1181,35 @@ impl PhorgeApp {
             "debug.toggle_breakpoint" => self.toggle_breakpoint_at_cursor(),
             "view.terminal" => self.show_tab(BottomTab::Terminal),
             "view.git" => self.show_tab(BottomTab::Git),
+            "view.tests" => self.show_tab(BottomTab::Tests),
+            "view.composer" => self.show_tab(BottomTab::Composer),
+            "test.run_all" => self.run_tests(ctx, TestScope::All),
+            "test.run_file" => {
+                if let Some(p) = self.docs.get(self.active).and_then(|d| d.doc.path.clone()) {
+                    self.run_tests(ctx, TestScope::File(p));
+                }
+            }
+            "test.run_at_cursor" => {
+                if let Some(scope) = self.test_scope_at_cursor() {
+                    self.run_tests(ctx, scope);
+                } else {
+                    self.notify("No test method or Pest test at the cursor".into());
+                }
+            }
+            "test.rerun_failed" => {
+                if let Some(pattern) = self.tests.failed_filter() {
+                    self.run_tests(
+                        ctx,
+                        TestScope::Filter {
+                            file: None,
+                            pattern,
+                        },
+                    );
+                }
+            }
+            "composer.install" => self.composer(&["install"]),
+            "composer.update" => self.composer(&["update"]),
+            "composer.dump_autoload" => self.composer(&["dump-autoload"]),
             "view.debug" => self.show_tab(BottomTab::Debug),
             "git.refresh" => self.git_action(GitAction::Refresh),
             "git.commit" => {
@@ -1176,6 +1302,12 @@ impl PhorgeApp {
                     }
                 }
                 TaskEvent::RunOutput(l) => self.run_output.push(l),
+                TaskEvent::TestsStarted(runner) => {
+                    self.tests.running = true;
+                    self.tests.runner = runner;
+                }
+                TaskEvent::TestOutput(l) => self.tests.output.push(l),
+                TaskEvent::TestsFinished { status, results } => self.tests.finish(status, results),
                 TaskEvent::RunFinished(l) => self.run_output.push(l),
                 TaskEvent::Lint {
                     path,
@@ -1334,6 +1466,8 @@ impl PhorgeApp {
                         "view.bottom_panel",
                         "view.terminal",
                         "view.git",
+                        "view.tests",
+                        "view.composer",
                         "view.debug",
                         "git.commit",
                         "view.status_bar",
@@ -1349,6 +1483,13 @@ impl PhorgeApp {
                     for id in [
                         "php.run",
                         "debug.file",
+                        "test.run_all",
+                        "test.run_file",
+                        "test.run_at_cursor",
+                        "test.rerun_failed",
+                        "composer.install",
+                        "composer.update",
+                        "composer.dump_autoload",
                         "debug.listen",
                         "debug.toggle_breakpoint",
                         "debug.resume",
@@ -1524,6 +1665,7 @@ impl PhorgeApp {
         let mut goto: Option<(PathBuf, usize)> = None;
         let mut find_action = FindPanelAction::None;
         let mut git_request = None;
+        let mut test_request = None;
         egui::TopBottomPanel::bottom("bottom")
             .resizable(true)
             .default_height(self.settings.ui.bottom_panel_height)
@@ -1544,6 +1686,8 @@ impl PhorgeApp {
                     };
                     ui.selectable_value(&mut self.bottom_tab, BottomTab::References, refs);
                     ui.selectable_value(&mut self.bottom_tab, BottomTab::Terminal, "Terminal");
+                    ui.selectable_value(&mut self.bottom_tab, BottomTab::Tests, "Tests");
+                    ui.selectable_value(&mut self.bottom_tab, BottomTab::Composer, "Composer");
                     ui.selectable_value(&mut self.bottom_tab, BottomTab::Git, "Git");
                     let dbg = if self.debug.paused_label() {
                         "Debug ⏸"
@@ -1562,6 +1706,15 @@ impl PhorgeApp {
                     }
                     BottomTab::Run => panels::lines(ui, &self.run_output, "run"),
                     BottomTab::Terminal => self.terminal_tab(ui),
+                    BottomTab::Composer => self.composer_tab(ui),
+                    BottomTab::Tests => {
+                        let file = self.docs.get(self.active).and_then(|d| d.doc.path.clone());
+                        let at = self.test_scope_at_cursor().and_then(|s| match s {
+                            TestScope::Filter { pattern, .. } => Some(pattern),
+                            _ => None,
+                        });
+                        test_request = self.tests.ui(ui, file.as_deref(), at);
+                    }
                     BottomTab::Git => {
                         if self.project.is_none() {
                             ui.weak("Open a project to use Git.");
@@ -1587,6 +1740,12 @@ impl PhorgeApp {
             });
         if let Some(a) = git_request {
             self.git_action(a);
+        }
+        match test_request {
+            Some(TestAction::Run(scope)) => self.run_tests(ctx, scope),
+            Some(TestAction::RerunFailed) => self.run_command(ctx, "test.rerun_failed"),
+            Some(TestAction::Goto(path, line)) => self.goto(&path, line.saturating_sub(1)),
+            None => {}
         }
         if find_action == FindPanelAction::ReplaceAll {
             self.plan_replace_in_files();

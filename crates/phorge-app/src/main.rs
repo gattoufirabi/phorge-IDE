@@ -13,6 +13,7 @@ mod panels;
 mod settings_ui;
 mod tasks;
 mod terminal;
+mod testing;
 mod theme;
 
 fn main() -> eframe::Result {

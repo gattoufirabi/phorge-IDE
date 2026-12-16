@@ -148,6 +148,8 @@ pub struct PhpSettings {
     /// PHP CLI used to run scripts and lint (`php -l`).
     pub executable: String,
     pub lint_on_save: bool,
+    /// Composer command (a `composer.phar` in the project is used otherwise).
+    pub composer: String,
 }
 
 impl Default for PhpSettings {
@@ -155,6 +157,7 @@ impl Default for PhpSettings {
         Self {
             executable: "php".into(),
             lint_on_save: true,
+            composer: "composer".into(),
         }
     }
 }

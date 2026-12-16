@@ -69,6 +69,8 @@ pub enum BottomTab {
     Log,
     References,
     Terminal,
+    Tests,
+    Composer,
     Git,
     Debug,
 }

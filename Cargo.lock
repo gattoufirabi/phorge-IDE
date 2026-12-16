@@ -2480,6 +2480,7 @@ dependencies = [
  "phorge-syntax",
  "portable-pty",
  "rfd",
+ "roxmltree",
  "serde_json",
  "toml",
  "vt100",

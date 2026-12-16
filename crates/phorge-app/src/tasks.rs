@@ -23,6 +23,12 @@ pub enum TaskEvent {
         symbols: Vec<crate::palette::WsSymbol>,
     },
     RunOutput(String),
+    TestsStarted(String),
+    TestOutput(String),
+    TestsFinished {
+        status: String,
+        results: Option<Vec<crate::testing::TestCase>>,
+    },
     Git(crate::git::GitResult),
     RunFinished(String),
     Lint {
@@ -116,6 +122,43 @@ fn collect_symbols(
         };
         collect_symbols(&item.children, next, path, idx, out);
     }
+}
+
+/// Runs `cmd`, calling `on_line` for each stdout/stderr line; returns the
+/// exit status as text.
+pub fn stream_lines(
+    mut cmd: Command,
+    on_line: impl Fn(String) + Send + Sync + Clone + 'static,
+) -> String {
+    cmd.stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .stdin(Stdio::null());
+    no_window(&mut cmd);
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            let program = cmd.get_program().to_string_lossy().into_owned();
+            return format!("cannot start `{program}`: {e}");
+        }
+    };
+    let stderr = child.stderr.take();
+    let err_line = on_line.clone();
+    let err_thread = thread::spawn(move || {
+        if let Some(s) = stderr {
+            for line in BufReader::new(s).lines().map_while(Result::ok) {
+                err_line(line);
+            }
+        }
+    });
+    if let Some(out) = child.stdout.take() {
+        for line in BufReader::new(out).lines().map_while(Result::ok) {
+            on_line(line);
+        }
+    }
+    let _ = err_thread.join();
+    child
+        .wait()
+        .map_or_else(|e| e.to_string(), |s| s.to_string())
 }
 
 pub fn run_php(tx: Sender<TaskEvent>, php: String, args: Vec<String>, file: PathBuf, cwd: PathBuf) {
