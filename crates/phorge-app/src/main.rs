@@ -13,6 +13,7 @@ mod find_bar;
 mod framework;
 mod git;
 mod interpreter;
+mod js;
 mod palette;
 mod panels;
 mod settings_ui;

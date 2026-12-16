@@ -2343,8 +2343,8 @@ impl PhorgeApp {
                             format!("🧩 {title}"),
                         );
                     }
-                    if let Some(fw) = self.framework.kind {
-                        ui.selectable_value(&mut self.bottom_tab, BottomTab::Framework, fw.name());
+                    if let Some(title) = self.framework_title() {
+                        ui.selectable_value(&mut self.bottom_tab, BottomTab::Framework, title);
                     }
                     ui.selectable_value(&mut self.bottom_tab, BottomTab::Git, "Git");
                     let dbg = if self.debug.paused_label() {

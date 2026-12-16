@@ -9,6 +9,7 @@ use super::PhorgeApp;
 use crate::framework::{
     ConsoleCommand, Framework, FrameworkResult, Hook, HookUse, Model, RouteList, Service, Target,
 };
+use crate::js::{JsKind, NextRoute, RouteKind};
 use crate::panels::BottomTab;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -19,24 +20,41 @@ enum View {
     Services,
     Hooks,
     Commands,
+    NextRoutes,
+    Components,
+    Scripts,
 }
 
 impl View {
-    fn all(fw: Framework) -> &'static [View] {
-        match fw {
-            Framework::Laravel => &[View::Routes, View::Models, View::Commands],
-            Framework::Symfony => &[View::Routes, View::Services, View::Commands],
-            Framework::WordPress => &[View::Hooks],
+    fn all(fw: Option<Framework>, js: Option<JsKind>) -> Vec<View> {
+        let mut v = match fw {
+            Some(Framework::Laravel) => vec![View::Routes, View::Models, View::Commands],
+            Some(Framework::Symfony) => vec![View::Routes, View::Services, View::Commands],
+            Some(Framework::WordPress) => vec![View::Hooks],
+            None => Vec::new(),
+        };
+        match js {
+            Some(JsKind::Next) => v.extend([View::NextRoutes, View::Components, View::Scripts]),
+            Some(JsKind::React) => v.extend([View::Components, View::Scripts]),
+            None => {}
         }
+        v
     }
 
-    fn label(self, fw: Framework) -> String {
+    fn is_js(self) -> bool {
+        matches!(self, View::NextRoutes | View::Components | View::Scripts)
+    }
+
+    fn label(self, fw: Option<Framework>, pm: &str) -> String {
         match self {
             View::Routes => "Routes".into(),
             View::Models => "Models".into(),
             View::Services => "Services".into(),
             View::Hooks => "Hooks".into(),
-            View::Commands => format!("{} commands", fw.console()),
+            View::Commands => format!("{} commands", fw.map_or("console", Framework::console)),
+            View::NextRoutes => "Pages & API".into(),
+            View::Components => "Components".into(),
+            View::Scripts => format!("{pm} scripts"),
         }
     }
 }
@@ -44,6 +62,9 @@ impl View {
 #[derive(Default)]
 pub(super) struct FrameworkState {
     pub(super) kind: Option<Framework>,
+    pub(super) js: Option<JsKind>,
+    next_routes: Option<Vec<NextRoute>>,
+    scripts: Option<Vec<(String, String)>>,
     view: View,
     filter: String,
     routes: Option<RouteList>,
@@ -63,9 +84,14 @@ impl PhorgeApp {
             .project
             .as_ref()
             .and_then(|p| crate::framework::detect(&p.root));
-        let view = kind.map_or(View::Routes, |k| View::all(k)[0]);
+        let js = self
+            .project
+            .as_ref()
+            .and_then(|p| crate::js::detect(&p.root));
+        let view = View::all(kind, js).first().copied().unwrap_or_default();
         self.framework = FrameworkState {
             kind,
+            js,
             view,
             ..FrameworkState::default()
         };
@@ -131,6 +157,9 @@ impl PhorgeApp {
         {
             return self.show_hook_usages(&name);
         }
+        if self.goto_script_target() {
+            return;
+        }
         let root = self.project.as_ref().map(|p| p.root.clone());
         let target = root.zip(self.docs.get(self.active)).and_then(|(root, od)| {
             crate::framework::string_target(
@@ -171,27 +200,211 @@ impl PhorgeApp {
         );
     }
 
-    pub(super) fn framework_tab(&mut self, ui: &mut Ui) {
-        let Some(fw) = self.framework.kind else {
-            ui.weak("No Laravel, Symfony or WordPress project detected.");
-            return;
+    /// The Framework tab's title: "Laravel", "Next.js", "Laravel · React"…
+    pub(super) fn framework_title(&self) -> Option<String> {
+        let names: Vec<&str> = self
+            .framework
+            .kind
+            .map(Framework::name)
+            .into_iter()
+            .chain(self.framework.js.map(JsKind::name))
+            .collect();
+        (!names.is_empty()).then(|| names.join(" · "))
+    }
+
+    /// In JS / TS files: imports open their file; a component name opens its
+    /// definition when no language server answers for the file.
+    fn goto_script_target(&mut self) -> bool {
+        let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
+            return false;
         };
+        let Some(od) = self.docs.get(self.active) else {
+            return false;
+        };
+        if !od.syntax().is_some_and(|s| s.lang().is_script()) {
+            return false;
+        }
+        let (text, byte, path) = (&od.doc.text, od.cursor_byte(), od.doc.path.clone());
+        if let (Some(spec), Some(from)) = (crate::js::import_at(text, byte), path.as_ref()) {
+            match crate::js::resolve_import(&root, from, &spec) {
+                Some(file) => {
+                    self.push_nav();
+                    self.open_file(&file);
+                }
+                None => self.notify(format!(
+                    "'{spec}' is a package (or unresolved): no project file"
+                )),
+            }
+            return true;
+        }
+        if active_lsp!(self).is_some() {
+            return false;
+        }
+        let Some(name) = crate::js::component_at(text, byte) else {
+            return false;
+        };
+        let hit = self
+            .symbol_index
+            .iter()
+            .find(|s| {
+                s.name == name
+                    && s.container.is_empty()
+                    && matches!(s.kind, "function" | "class" | "constant")
+            })
+            .map(|s| (s.path.clone(), s.line));
+        match hit {
+            Some((p, line)) => {
+                self.goto(&p, line);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn js_view(&mut self, ui: &mut Ui, view: View, root: &std::path::Path, reload: bool) {
+        let filter = self.framework.filter.to_lowercase();
+        let matches = |fields: &[&str]| {
+            filter.is_empty() || fields.iter().any(|f| f.to_lowercase().contains(&filter))
+        };
+        let mut open: Option<(PathBuf, usize)> = None;
+        let mut run: Option<String> = None;
+        let rel = |p: &std::path::Path| {
+            p.strip_prefix(root)
+                .unwrap_or(p)
+                .display()
+                .to_string()
+                .replace('\\', "/")
+        };
+        match view {
+            View::NextRoutes => {
+                if reload || self.framework.next_routes.is_none() {
+                    self.framework.next_routes = Some(crate::js::next_routes(root));
+                }
+                let routes = self.framework.next_routes.as_deref().unwrap_or_default();
+                if routes.is_empty() {
+                    ui.weak("No pages found in app/ or pages/.");
+                }
+                ScrollArea::both()
+                    .id_salt("js-routes")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        egui::Grid::new("next-routes")
+                            .striped(true)
+                            .num_columns(3)
+                            .show(ui, |ui| {
+                                for r in routes.iter().filter(|r| matches(&[&r.url, &rel(&r.file)]))
+                                {
+                                    let (tag, color) = match &r.kind {
+                                        RouteKind::Page => {
+                                            ("PAGE".to_owned(), Color32::from_rgb(0x6a, 0xb0, 0x4c))
+                                        }
+                                        RouteKind::Api(m) if m.is_empty() => {
+                                            ("API".to_owned(), Color32::from_rgb(0xd0, 0xa0, 0x4c))
+                                        }
+                                        RouteKind::Api(m) => {
+                                            (m.join("|"), Color32::from_rgb(0xd0, 0xa0, 0x4c))
+                                        }
+                                    };
+                                    ui.label(RichText::new(tag).monospace().color(color));
+                                    ui.label(RichText::new(&r.url).monospace());
+                                    if ui.link(rel(&r.file)).clicked() {
+                                        open = Some((r.file.clone(), 0));
+                                    }
+                                    ui.end_row();
+                                }
+                            });
+                    });
+            }
+            View::Components => {
+                let comps: Vec<(String, PathBuf, usize)> = self
+                    .symbol_index
+                    .iter()
+                    .filter(|s| s.container.is_empty() && matches!(s.kind, "function" | "class"))
+                    .filter(|s| s.name.chars().next().is_some_and(char::is_uppercase))
+                    .filter(|s| s.path.extension().is_some_and(|e| e == "jsx" || e == "tsx"))
+                    .map(|s| (s.name.clone(), s.path.clone(), s.line))
+                    .collect();
+                ui.weak(format!("{} components in .jsx / .tsx files", comps.len()));
+                ScrollArea::vertical()
+                    .id_salt("js-components")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for (name, path, line) in
+                            comps.iter().filter(|(n, p, _)| matches(&[n, &rel(p)]))
+                        {
+                            ui.horizontal(|ui| {
+                                if ui.link(RichText::new(name).strong()).clicked() {
+                                    open = Some((path.clone(), *line));
+                                }
+                                ui.weak(rel(path));
+                            });
+                        }
+                    });
+            }
+            View::Scripts => {
+                if reload || self.framework.scripts.is_none() {
+                    self.framework.scripts = Some(crate::js::scripts(root));
+                }
+                let pm = crate::js::package_manager(root);
+                let scripts = self.framework.scripts.as_deref().unwrap_or_default();
+                if scripts.is_empty() {
+                    ui.weak("No scripts in package.json.");
+                }
+                ScrollArea::vertical()
+                    .id_salt("js-scripts")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        if ui.button(format!("▶ {pm} install")).clicked() {
+                            run = Some(format!("{pm} install"));
+                        }
+                        for (name, cmd) in scripts.iter().filter(|(n, c)| matches(&[n, c])) {
+                            ui.horizontal(|ui| {
+                                if ui.small_button("▶").on_hover_text("Run").clicked() {
+                                    run = Some(format!("{pm} run {name}"));
+                                }
+                                ui.label(RichText::new(name).monospace().strong());
+                                ui.weak(cmd);
+                            });
+                        }
+                    });
+            }
+            _ => {}
+        }
+        if let Some((p, line)) = open {
+            self.goto(&p, line);
+        }
+        if let Some(line) = run {
+            self.run_output.clear();
+            self.settings.ui.show_bottom_panel = true;
+            self.bottom_tab = BottomTab::Run;
+            crate::tasks::run_shell(&self.tasks_tx, root.to_path_buf(), line);
+        }
+    }
+
+    pub(super) fn framework_tab(&mut self, ui: &mut Ui) {
+        let (kind, js) = (self.framework.kind, self.framework.js);
+        if kind.is_none() && js.is_none() {
+            ui.weak("No Laravel, Symfony, WordPress, React or Next.js project detected.");
+            return;
+        }
         let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
             return;
         };
         let php = self.settings.php.executable.clone();
         let interp = self.interp();
-        let views = View::all(fw);
+        let views = View::all(kind, js);
         if !views.contains(&self.framework.view) {
             self.framework.view = views[0];
         }
+        let pm = crate::js::package_manager(&root);
+        let title = self.framework_title().unwrap_or_default();
         let mut reload = false;
         {
             let st = &mut self.framework;
             ui.horizontal(|ui| {
-                ui.label(RichText::new(fw.name()).strong());
-                for v in views {
-                    ui.selectable_value(&mut st.view, *v, v.label(fw));
+                ui.label(RichText::new(&title).strong());
+                for v in &views {
+                    ui.selectable_value(&mut st.view, *v, v.label(kind, pm));
                 }
                 ui.add(
                     egui::TextEdit::singleline(&mut st.filter)
@@ -205,8 +418,13 @@ impl PhorgeApp {
             });
         }
         ui.separator();
+        if self.framework.view.is_js() {
+            return self.js_view(ui, self.framework.view, &root, reload);
+        }
+        let Some(fw) = kind else { return };
         let st = &mut self.framework;
         let needs = match st.view {
+            View::NextRoutes | View::Components | View::Scripts => false,
             View::Routes => st.routes.is_none(),
             View::Commands => st.commands.is_none(),
             View::Models => st.models.is_none(),
@@ -234,6 +452,7 @@ impl PhorgeApp {
                         .unwrap_or_default();
                     crate::framework::load_hooks(&self.tasks_tx, files);
                 }
+                View::NextRoutes | View::Components | View::Scripts => {}
             }
         }
         let st = &mut self.framework;
@@ -451,6 +670,7 @@ impl PhorgeApp {
                         });
                 }
             },
+            View::NextRoutes | View::Components | View::Scripts => {}
             View::Commands => {
                 ui.horizontal(|ui| {
                     ui.label("Arguments");

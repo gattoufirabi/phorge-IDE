@@ -214,7 +214,7 @@ pub fn controller_target(root: &Path, action: &str) -> Option<Target> {
 }
 
 /// The string literal around `byte` on its line: (content, text before it).
-fn literal_at(text: &str, byte: usize) -> Option<(&str, &str)> {
+pub(crate) fn literal_at(text: &str, byte: usize) -> Option<(&str, &str)> {
     let byte = byte.min(text.len());
     let line_start = text[..byte].rfind('\n').map_or(0, |i| i + 1);
     let line_end = text[byte..].find('\n').map_or(text.len(), |i| byte + i);

@@ -1,0 +1,10 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "jsx": "preserve",
+    "strict": true,
+    // Ctrl+click an "@/…" import to open the file.
+    "paths": { "@/*": ["./src/*"] },
+  },
+  "include": ["src"]
+}
