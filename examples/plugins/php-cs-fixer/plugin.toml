@@ -1,0 +1,17 @@
+# Requires friendsofphp/php-cs-fixer in the project (composer require --dev).
+name = "PHP CS Fixer"
+description = "Fixes coding style of the current file, on demand or on save."
+
+[[commands]]
+id = "fix"
+title = "Fix current file"
+run = "php vendor/bin/php-cs-fixer fix {file} --quiet"
+files = "*.php"
+save_before = true
+output = "reload"
+keybinding = "Ctrl+Alt+F"
+
+# Uncomment to run the fixer every time a PHP file is saved.
+# [[on_save]]
+# pattern = "*.php"
+# command = "fix"

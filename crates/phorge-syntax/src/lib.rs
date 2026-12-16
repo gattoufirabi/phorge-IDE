@@ -5,9 +5,11 @@
 mod highlight;
 mod outline;
 mod rename;
+mod template;
 
 pub use highlight::{HighlightKind, HighlightSpan};
 pub use outline::{OutlineItem, OutlineKind};
+pub use template::{TemplateLang, highlight as highlight_template};
 
 use tree_sitter::{InputEdit, Parser, Point, Query, Tree};
 

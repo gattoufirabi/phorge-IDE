@@ -1,0 +1,11 @@
+# Copy this folder into the Phorge plugins folder (Plugins > Open Plugins Folder).
+name = "Sort Lines"
+description = "Sorts the selected lines with the system `sort` tool."
+
+[[commands]]
+id = "sort"
+title = "Sort selected lines"
+run = "sort"
+input = "selection"
+output = "replace_selection"
+keybinding = "Ctrl+Alt+S"

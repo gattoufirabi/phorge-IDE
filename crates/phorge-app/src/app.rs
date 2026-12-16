@@ -14,6 +14,8 @@ use phorge_lsp::{LspClient, LspEvent, uri};
 
 mod debug;
 mod lsp_actions;
+mod plugins;
+pub use plugins::PluginDone;
 mod refactor;
 mod references;
 
@@ -110,6 +112,7 @@ pub struct PhorgeApp {
     git: GitState,
     terminal: Option<Terminal>,
     tests: TestState,
+    plugins: Vec<phorge_config::Plugin>,
     composer_scripts: Option<Vec<String>>,
 }
 
@@ -180,6 +183,7 @@ impl PhorgeApp {
             git: GitState::default(),
             terminal: None,
             tests: TestState::default(),
+            plugins: Vec::new(),
             composer_scripts: None,
         };
         app.reload_config_dependents(&cc.egui_ctx);
@@ -222,12 +226,16 @@ impl PhorgeApp {
     fn reload_config_dependents(&mut self, ctx: &Context) {
         let (themes, theme_errors) = self.store.load_themes();
         let (keymap, key_errors) = Keymap::build(&self.settings.keymap);
+        let (plugins, plugin_errors) = phorge_config::load_plugins(&self.store.plugins_dir());
         self.themes = themes;
         self.keymap = keymap;
+        self.plugins = plugins;
         self.config_errors
-            .retain(|e| !e.contains("theme") && !e.contains("keymap"));
+            .retain(|e| !e.contains("theme") && !e.contains("keymap") && !e.contains("plugin"));
         self.config_errors.extend(theme_errors);
         self.config_errors.extend(key_errors);
+        self.config_errors.extend(plugin_errors);
+        self.bind_plugin_keys();
         self.theme = self
             .themes
             .iter()
@@ -324,6 +332,15 @@ impl PhorgeApp {
     }
 
     fn save_doc(&mut self, i: usize, ctx: &Context) -> bool {
+        self.save_doc_with(i, ctx, true)
+    }
+
+    /// Saves without running plugin on-save hooks.
+    fn save_doc_no_hooks(&mut self, i: usize, ctx: &Context) -> bool {
+        self.save_doc_with(i, ctx, false)
+    }
+
+    fn save_doc_with(&mut self, i: usize, ctx: &Context, hooks: bool) -> bool {
         let editor_settings = self.settings.editor.clone();
         let Some(od) = self.docs.get_mut(i) else {
             return false;
@@ -364,6 +381,9 @@ impl PhorgeApp {
         }
         if is_php && self.project.is_some() {
             tasks::index_symbols(self.tasks_tx.clone(), vec![path.clone()]);
+        }
+        if hooks {
+            self.run_save_hooks(&path);
         }
         self.notify(format!("Saved {}", path.display()));
         true
@@ -1067,7 +1087,19 @@ impl PhorgeApp {
     }
 
     fn run_command(&mut self, ctx: &Context, id: &str) {
+        if id.starts_with("plugin.") {
+            return self.run_plugin(ctx, id);
+        }
         match id {
+            "plugins.open_folder" => {
+                let dir = self.store.plugins_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                open_in_file_manager(&dir);
+            }
+            "plugins.reload" => {
+                self.reload_config_dependents(ctx);
+                self.notify(format!("{} plugin(s) loaded", self.plugins.len()));
+            }
             "file.new" => {
                 self.docs.push(OpenDoc::new(Document::new_untitled()));
                 self.active = self.docs.len() - 1;
@@ -1302,6 +1334,7 @@ impl PhorgeApp {
                     }
                 }
                 TaskEvent::RunOutput(l) => self.run_output.push(l),
+                TaskEvent::Plugin(done) => self.on_plugin_done(*done),
                 TaskEvent::TestsStarted(runner) => {
                     self.tests.running = true;
                     self.tests.runner = runner;
@@ -1391,6 +1424,7 @@ impl PhorgeApp {
 
     fn menu_bar(&mut self, ctx: &Context) {
         let mut cmd: Option<&'static str> = None;
+        let mut plugin_cmd: Option<String> = None;
         egui::TopBottomPanel::top("menu").show(ctx, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 let mut item = |ui: &mut egui::Ui, id: &'static str| {
@@ -1503,6 +1537,32 @@ impl PhorgeApp {
                         item(ui, id);
                     }
                 });
+                ui.menu_button("Plugins", |ui| {
+                    let mut chosen = None;
+                    let cmds = self.plugin_commands();
+                    if cmds.is_empty() {
+                        ui.weak("No plugins installed");
+                    }
+                    for (id, label) in cmds {
+                        let sc = self
+                            .keymap
+                            .shortcut_for(&id)
+                            .map(ToString::to_string)
+                            .unwrap_or_default();
+                        if ui.add(egui::Button::new(label).shortcut_text(sc)).clicked() {
+                            chosen = Some(id);
+                        }
+                    }
+                    ui.separator();
+                    for id in ["plugins.open_folder", "plugins.reload"] {
+                        if ui.button(commands::label(id)).clicked() {
+                            chosen = Some(id.to_owned());
+                        }
+                    }
+                    if let Some(id) = chosen {
+                        plugin_cmd = Some(id);
+                    }
+                });
                 ui.menu_button("Settings", |ui| {
                     for id in [
                         "settings.open",
@@ -1517,6 +1577,9 @@ impl PhorgeApp {
         });
         if let Some(id) = cmd {
             self.run_command(ctx, id);
+        }
+        if let Some(id) = plugin_cmd {
+            self.run_command(ctx, &id);
         }
     }
 
@@ -2005,16 +2068,19 @@ impl eframe::App for PhorgeApp {
         self.show_hover(ctx);
         let outline: &[phorge_syntax::OutlineItem] =
             self.docs.get(self.active).map_or(&[], |d| &d.outline);
+        let plugin_commands = self.plugin_commands();
         let data = PaletteData {
             files: self.project.as_ref().map_or(&[], |p| &p.tree.files),
             root: self.project.as_ref().map(|p| p.root.as_path()),
             outline,
             keymap: &self.keymap,
             workspace_symbols: [&self.ws_results, &self.symbol_index],
+            plugin_commands: &plugin_commands,
         };
         if let Some(result) = self.palette.show(ctx, &data) {
             match result {
                 PaletteResult::Command(id) => self.run_command(ctx, id),
+                PaletteResult::Plugin(id) => self.run_command(ctx, &id),
                 PaletteResult::File(p) => self.open_file(&p),
                 PaletteResult::Symbol(b) => {
                     self.active_doc().into_iter().for_each(|d| d.goto_byte(b))

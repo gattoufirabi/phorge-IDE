@@ -61,6 +61,10 @@ impl ConfigStore {
         self.config_dir.join("themes")
     }
 
+    pub fn plugins_dir(&self) -> PathBuf {
+        self.config_dir.join("plugins")
+    }
+
     /// Loads settings, creating a documented default file on first run.
     pub fn load_settings(&mut self) -> Result<Settings, ConfigError> {
         let path = self.settings_path();

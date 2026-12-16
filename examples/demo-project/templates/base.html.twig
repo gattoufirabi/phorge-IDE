@@ -1,0 +1,15 @@
+{# Twig template: highlighted by Phorge's template lexer #}
+<!DOCTYPE html>
+<html>
+    <head><title>{% block title %}Welcome{% endblock %}</title></head>
+    <body>
+        {% if user is defined %}
+            <h1>Hello {{ user.name|upper }}!</h1>
+        {% endif %}
+        <ul>
+        {% for item in items %}
+            <li>{{ loop.index }}. {{ item.label|default('n/a') }}</li>
+        {% endfor %}
+        </ul>
+    </body>
+</html>

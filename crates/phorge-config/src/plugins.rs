@@ -1,0 +1,224 @@
+//! Plugins: folders under `<config>/plugins/`, each with a `plugin.toml`
+//! declaring commands that run external tools (formatters, linters,
+//! generators…). Commands get placeholders such as `{file}` and
+//! `{selection}`, can feed the selection or file to the tool's stdin, and
+//! choose where the output goes. They show up in the palette, the Plugins
+//! menu and the keymap, and can run on save.
+//!
+//! ```toml
+//! name = "PHP CS Fixer"
+//! [[commands]]
+//! id = "fix"
+//! title = "Fix current file"
+//! run = "vendor/bin/php-cs-fixer fix {file} --quiet"
+//! keybinding = "Ctrl+Alt+F"
+//! output = "reload"
+//! save_before = true
+//!
+//! [[on_save]]
+//! pattern = "*.php"
+//! command = "fix"
+//! ```
+
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginInput {
+    #[default]
+    None,
+    /// The selection (or the whole file if nothing is selected).
+    Selection,
+    File,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginOutput {
+    /// Shown in the Run panel.
+    #[default]
+    Panel,
+    /// Replaces the selection (or the whole file if nothing is selected).
+    ReplaceSelection,
+    ReplaceFile,
+    /// First line shown in the status bar.
+    Notify,
+    /// The tool changed the file on disk: reload it.
+    Reload,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginCommand {
+    pub id: String,
+    pub title: String,
+    /// Shell command line; placeholders: {file} {dir} {project} {line}
+    /// {column} {selection} {word} {plugin}.
+    pub run: String,
+    #[serde(default)]
+    pub keybinding: Option<String>,
+    #[serde(default)]
+    pub input: PluginInput,
+    #[serde(default)]
+    pub output: PluginOutput,
+    #[serde(default)]
+    pub save_before: bool,
+    /// Only offered for files matching this glob (e.g. `*.php`).
+    #[serde(default)]
+    pub files: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SaveHook {
+    pub pattern: String,
+    pub command: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginManifest {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub commands: Vec<PluginCommand>,
+    #[serde(default)]
+    pub on_save: Vec<SaveHook>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Plugin {
+    /// Folder name, used in command ids.
+    pub key: String,
+    pub dir: PathBuf,
+    pub manifest: PluginManifest,
+}
+
+impl Plugin {
+    /// Global command id: `plugin.<folder>.<command>`.
+    pub fn command_id(&self, cmd: &PluginCommand) -> String {
+        format!("plugin.{}.{}", self.key, cmd.id)
+    }
+
+    pub fn command(&self, id: &str) -> Option<&PluginCommand> {
+        self.manifest.commands.iter().find(|c| c.id == id)
+    }
+}
+
+/// Loads every `*/plugin.toml` under `dir`; bad manifests are reported,
+/// not fatal.
+pub fn load_plugins(dir: &Path) -> (Vec<Plugin>, Vec<String>) {
+    let (mut plugins, mut errors) = (Vec::new(), Vec::new());
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return (plugins, errors);
+    };
+    let mut dirs: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    dirs.sort();
+    for d in dirs {
+        let file = d.join("plugin.toml");
+        let Ok(text) = std::fs::read_to_string(&file) else {
+            continue;
+        };
+        match toml::from_str::<PluginManifest>(&text) {
+            Ok(manifest) => {
+                let key = d
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                for hook in &manifest.on_save {
+                    if !manifest.commands.iter().any(|c| c.id == hook.command) {
+                        errors.push(format!(
+                            "{}: on_save refers to unknown command `{}`",
+                            file.display(),
+                            hook.command
+                        ));
+                    }
+                }
+                plugins.push(Plugin {
+                    key,
+                    dir: d,
+                    manifest,
+                });
+            }
+            Err(e) => errors.push(format!("{}: {e}", file.display())),
+        }
+    }
+    (plugins, errors)
+}
+
+/// Minimal glob for file names: `*` matches any run of characters.
+pub fn glob_match(pattern: &str, name: &str) -> bool {
+    let parts: Vec<&str> = pattern.split('*').collect();
+    if parts.len() == 1 {
+        return pattern.eq_ignore_ascii_case(name);
+    }
+    let name_l = name.to_ascii_lowercase();
+    let mut rest = name_l.as_str();
+    for (i, part) in parts.iter().enumerate() {
+        let part = part.to_ascii_lowercase();
+        if i == 0 {
+            let Some(r) = rest.strip_prefix(&part) else {
+                return false;
+            };
+            rest = r;
+        } else if i == parts.len() - 1 {
+            return rest.ends_with(&part);
+        } else if let Some(at) = rest.find(&part) {
+            rest = &rest[at + part.len()..];
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loads_manifests_and_reports_errors() {
+        let dir = std::env::temp_dir().join(format!("phorge-plugins-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("fixer")).unwrap();
+        std::fs::create_dir_all(dir.join("broken")).unwrap();
+        std::fs::write(
+            dir.join("fixer/plugin.toml"),
+            r#"name = "Fixer"
+[[commands]]
+id = "fix"
+title = "Fix file"
+run = "fixer {file}"
+output = "reload"
+[[on_save]]
+pattern = "*.php"
+command = "fix"
+"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("broken/plugin.toml"), "name = 1").unwrap();
+        let (plugins, errors) = load_plugins(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(plugins.len(), 1);
+        assert_eq!(errors.len(), 1);
+        let p = &plugins[0];
+        assert_eq!(p.command_id(&p.manifest.commands[0]), "plugin.fixer.fix");
+        assert_eq!(p.manifest.commands[0].output, PluginOutput::Reload);
+    }
+
+    #[test]
+    fn globs() {
+        assert!(glob_match("*.php", "User.PHP"));
+        assert!(glob_match("*.blade.php", "a.blade.php"));
+        assert!(!glob_match("*.blade.php", "a.php"));
+        assert!(glob_match("composer.json", "composer.json"));
+        assert!(glob_match("test*.php", "testUser.php"));
+    }
+}

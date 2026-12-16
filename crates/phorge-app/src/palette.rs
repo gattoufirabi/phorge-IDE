@@ -15,6 +15,8 @@ pub enum PaletteResult {
     File(PathBuf),
     Symbol(usize),
     Line(usize),
+    /// A plugin command (dynamic id).
+    Plugin(String),
     /// A workspace symbol: file and zero-based line.
     Location(PathBuf, usize),
 }
@@ -44,6 +46,8 @@ pub struct PaletteData<'a> {
     pub keymap: &'a Keymap,
     /// Server results for the current `#` query, then the offline index.
     pub workspace_symbols: [&'a [WsSymbol]; 2],
+    /// Plugin commands: (id, label).
+    pub plugin_commands: &'a [(String, String)],
 }
 
 struct Entry {
@@ -180,6 +184,19 @@ impl Palette {
                         result: PaletteResult::Command(c.id),
                     })
                 })
+                .chain(data.plugin_commands.iter().filter_map(|(id, label)| {
+                    let label = format!("Plugin: {label}");
+                    Some(Entry {
+                        detail: data
+                            .keymap
+                            .shortcut_for(id)
+                            .map(ToString::to_string)
+                            .unwrap_or_default(),
+                        score: fuzzy_score(&label, q)?,
+                        label,
+                        result: PaletteResult::Plugin(id.clone()),
+                    })
+                }))
                 .collect()
         } else if let Some(q) = q.strip_prefix('#') {
             let q = q.trim();

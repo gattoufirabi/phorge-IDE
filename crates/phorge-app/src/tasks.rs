@@ -23,6 +23,7 @@ pub enum TaskEvent {
         symbols: Vec<crate::palette::WsSymbol>,
     },
     RunOutput(String),
+    Plugin(Box<crate::app::PluginDone>),
     TestsStarted(String),
     TestOutput(String),
     TestsFinished {

@@ -77,11 +77,28 @@ impl Document {
         )
     }
 
+    /// Marks the current text as matching the file on disk.
+    pub fn mark_saved(&mut self) {
+        self.saved_version = self.version;
+    }
+
     pub fn is_dirty(&self) -> bool {
         self.version != self.saved_version
     }
 
     pub fn is_php(&self) -> bool {
+        let blade = self
+            .path
+            .as_deref()
+            .and_then(Path::file_name)
+            .is_some_and(|n| {
+                n.to_string_lossy()
+                    .to_ascii_lowercase()
+                    .ends_with(".blade.php")
+            });
+        if blade {
+            return false;
+        }
         self.path
             .as_deref()
             .and_then(Path::extension)

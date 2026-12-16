@@ -52,6 +52,8 @@ commands! {
     "view.terminal" => "View: Terminal",
     "view.git" => "View: Git",
     "view.tests" => "View: Tests",
+    "plugins.open_folder" => "Plugins: Open Plugins Folder",
+    "plugins.reload" => "Plugins: Reload",
     "view.composer" => "View: Composer",
     "test.run_all" => "Tests: Run All",
     "test.run_file" => "Tests: Run Current File",

@@ -2,11 +2,16 @@
 //! human-editable TOML in the platform config directory and hot-reloaded.
 
 mod keymap;
+pub mod plugins;
 mod settings;
 mod store;
 mod theme;
 
 pub use keymap::{Keymap, Shortcut, default_keymap};
+pub use plugins::{
+    Plugin, PluginCommand, PluginInput, PluginManifest, PluginOutput, SaveHook, glob_match,
+    load_plugins,
+};
 pub use settings::{
     DebugSettings, EditorSettings, LspSettings, PanelSide, PhpSettings, ProjectSettings, Settings,
     TerminalSettings, UiSettings,
