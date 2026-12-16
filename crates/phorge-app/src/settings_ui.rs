@@ -44,7 +44,6 @@ pub fn show(
                     ui.checkbox(&mut s.editor.insert_spaces, "Indent with spaces");
                     ui.checkbox(&mut s.editor.line_numbers, "Line numbers");
                     ui.checkbox(&mut s.editor.highlight_current_line, "Highlight current line");
-                    ui.checkbox(&mut s.editor.word_wrap, "Soft wrap");
                     ui.checkbox(&mut s.editor.auto_close_brackets, "Auto-close brackets and quotes");
                     ui.checkbox(&mut s.editor.trim_trailing_whitespace_on_save, "Trim trailing whitespace on save");
                     ui.checkbox(&mut s.editor.ensure_final_newline_on_save, "Ensure final newline on save");

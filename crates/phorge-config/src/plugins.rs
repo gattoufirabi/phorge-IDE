@@ -214,6 +214,21 @@ command = "fix"
     }
 
     #[test]
+    fn shipped_examples_are_valid() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins");
+        let (plugins, errors) = load_plugins(&dir);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(plugins.len(), 3);
+        for p in &plugins {
+            for c in &p.manifest.commands {
+                if let Some(k) = &c.keybinding {
+                    k.parse::<crate::Shortcut>().expect("valid keybinding");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn globs() {
         assert!(glob_match("*.php", "User.PHP"));
         assert!(glob_match("*.blade.php", "a.blade.php"));
