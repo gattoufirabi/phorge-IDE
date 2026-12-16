@@ -31,7 +31,9 @@ Every part of the interface is configurable: themes, layout, fonts, behaviour an
 | Composer | `composer.json` scripts, install / update / dump-autoload, output streamed to the Run panel |
 | Git | Change markers in the gutter, status, unified or side-by-side diff, stage / unstage / revert individual hunks, commit (Alt+9, Ctrl+K), branches (switch / create), pull, push (Ctrl+Shift+K), fetch, log with commit details, blame annotations (Alt+Shift+B). Merge conflicts: tinted in the editor with accept ours / theirs / both. Via the `git` CLI |
 | Terminal | Real pseudo-terminal (ConPTY on Windows) with a VT100 emulator, colours and scrollback (Alt+F12) |
-| Plugins | TOML plugins that wrap external tools (placeholders, stdin, five output modes, key bindings, on-save hooks), and sandboxed WebAssembly plugins that run inside the IDE with their own panels |
+| JavaScript & TypeScript | Highlighting, outline, syntax errors and Go to Symbol for JS, JSX, TS and TSX; CSS and JSON highlighting. Completion, navigation and rename through `typescript-language-server` (or any server per file type) |
+| React & Next.js | Detected from `package.json`. Framework panel: Next.js pages and API routes, React components, npm / pnpm / yarn / bun scripts. Ctrl+Click on imports (with tsconfig aliases) and components. Snippets via the React and Next.js plugins |
+| Plugins | Plugin Manager (Plugins > Manage Plugins) with bundled React, Next.js, Theme Pack and High Contrast plugins. TOML plugins that wrap external tools (placeholders, stdin, five output modes, key bindings, on-save hooks), and sandboxed WebAssembly plugins that run inside the IDE with their own panels |
 | Workflow | Problems panel, session restore, atomic saves (CRLF preserved), trim whitespace / final newline on save, unsaved-changes guard |
 | Customization | Live settings window, `settings.toml` hot reload (edit it inside Phorge), TOML theme files, fully rebindable keymap, movable and toggleable panels, interface zoom, fonts, corner radius |
 
@@ -107,6 +109,17 @@ database = "shop"
 user = "root"
 password_env = "SHOP_DB_PASSWORD"
 
+# Language servers for other file types (TypeScript is configured by default):
+# npm install -g typescript typescript-language-server
+[[lsp.servers]]
+name = "CSS"
+command = "vscode-css-language-server"
+args = ["--stdio"]
+extensions = ["css", "scss"]
+
+[plugins]
+disabled = ["sort-lines"]   # installed but turned off
+
 [[run.configurations]]
 name = "Unit tests"
 kind = "tests"            # script, tests or command
@@ -180,6 +193,25 @@ with text to insert or replace, a notification or output, and draws panels from 
 The ABI is documented in `crates/phorge-app/src/wasm.rs`; `examples/plugins/wasm-counter` is a complete example.
 Copy an example folder into your plugins folder to try it.
 
+Plugins can also contribute **themes**, **live templates** and **language servers** — no code needed:
+
+```toml
+name = "My Theme"
+themes = ["themes/midnight.toml"]          # same format as user themes
+templates = ["templates.toml"]             # same format as templates.toml
+[[language_servers]]
+name = "Vue"
+command = "vue-language-server"
+args = ["--stdio"]
+extensions = ["vue"]
+```
+
+**Plugins > Manage Plugins** lists installed plugins (turn each one on or off) and installs the plugins bundled with
+Phorge in one click: **React** (component and hook snippets, Prettier, ESLint, npm scripts), **Next.js** (page, layout,
+route handler, server action and metadata snippets; next dev / build / lint), **Theme Pack** (Dracula, Nord, Gruvbox Dark,
+One Dark, Tokyo Night, Catppuccin Mocha and Latte, Solarized Light) and **High Contrast** (dark and light). Their
+sources are in `plugins/`.
+
 ## Architecture
 
 A Cargo workspace of small crates with one-way dependencies. Only the app crate knows about the UI:
@@ -218,6 +250,17 @@ on a string then follows it: `view('users.index')` and `@include` to the Blade f
 `debug:router`; without `vendor/`, Laravel routes are read from `routes/*.php`), Eloquent models with their tables and
 relations, Symfony services and console commands. For WordPress it lists every hook with where it is registered and
 fired. Try `examples/laravel-demo` (with a SQLite database for the Database panel) and `examples/wordpress-plugin`.
+
+## React and Next.js
+
+Open a folder whose `package.json` depends on `react` or `next` (it can also be a Laravel app with a React front end).
+The framework panel (Alt+6) then lists the Next.js pages and route handlers (App and Pages routers, with their HTTP
+methods), the React components of `.jsx` / `.tsx` files and the `package.json` scripts, run with the project's package
+manager. Ctrl+Click on an import opens the file, following `paths` aliases such as `@/*` in `tsconfig.json` /
+`jsconfig.json`. For completion, type information and rename, install the TypeScript language server once
+(`npm install -g typescript typescript-language-server`); Phorge starts it when you open a JS / TS file. Install the React
+and Next.js plugins from Plugins > Manage Plugins for snippets (`rfc`, `us`, `ue`, `npage`, `nget`, …). Try
+`examples/next-demo`.
 
 ## Database
 
