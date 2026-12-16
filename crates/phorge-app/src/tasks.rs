@@ -23,6 +23,7 @@ pub enum TaskEvent {
         symbols: Vec<crate::palette::WsSymbol>,
     },
     RunOutput(String),
+    Git(crate::git::GitResult),
     RunFinished(String),
     Lint {
         path: PathBuf,
@@ -117,11 +118,16 @@ fn collect_symbols(
     }
 }
 
-pub fn run_php(tx: Sender<TaskEvent>, php: String, file: PathBuf, cwd: PathBuf) {
+pub fn run_php(tx: Sender<TaskEvent>, php: String, args: Vec<String>, file: PathBuf, cwd: PathBuf) {
     thread::spawn(move || {
-        let _ = tx.send(TaskEvent::RunOutput(format!("$ {php} {}", file.display())));
+        let shown = args.iter().map(|a| format!("{a} ")).collect::<String>();
+        let _ = tx.send(TaskEvent::RunOutput(format!(
+            "$ {php} {shown}{}",
+            file.display()
+        )));
         let mut cmd = Command::new(&php);
-        cmd.arg(&file)
+        cmd.args(&args)
+            .arg(&file)
             .current_dir(cwd)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -194,13 +200,13 @@ fn parse_lint(output: &str, path: &Path) -> Vec<(usize, String)> {
 }
 
 #[cfg(windows)]
-fn no_window(cmd: &mut Command) {
+pub fn no_window(cmd: &mut Command) {
     use std::os::windows::process::CommandExt;
     cmd.creation_flags(0x0800_0000);
 }
 
 #[cfg(not(windows))]
-fn no_window(_: &mut Command) {}
+pub fn no_window(_: &mut Command) {}
 
 #[cfg(test)]
 mod tests {

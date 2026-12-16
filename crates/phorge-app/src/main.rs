@@ -7,10 +7,12 @@ mod app;
 mod commands;
 mod editor;
 mod find_bar;
+mod git;
 mod palette;
 mod panels;
 mod settings_ui;
 mod tasks;
+mod terminal;
 mod theme;
 
 fn main() -> eframe::Result {

@@ -69,6 +69,16 @@ pub fn show(
                     });
                     ui.checkbox(&mut s.php.lint_on_save, "Lint with php -l on save");
                 });
+                section(ui, "Terminal & debugger", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Shell");
+                        ui.add(egui::TextEdit::singleline(&mut s.terminal.shell).hint_text("default"));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Xdebug port");
+                        ui.add(egui::DragValue::new(&mut s.debug.port).range(1..=65535));
+                    });
+                });
                 section(ui, "Language server", |ui| {
                     ui.checkbox(&mut s.lsp.enabled, "Enabled");
                     ui.horizontal(|ui| {

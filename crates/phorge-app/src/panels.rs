@@ -68,6 +68,9 @@ pub enum BottomTab {
     Run,
     Log,
     References,
+    Terminal,
+    Git,
+    Debug,
 }
 
 /// One usage of a symbol, for the References panel.

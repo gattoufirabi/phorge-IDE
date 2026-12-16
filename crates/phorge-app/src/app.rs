@@ -12,6 +12,7 @@ use phorge_core::{Document, DocumentId, ProjectTree, SearchOptions};
 use phorge_lsp::lsp_types::{CompletionItem, CompletionTextEdit, Diagnostic, DiagnosticSeverity};
 use phorge_lsp::{LspClient, LspEvent, uri};
 
+mod debug;
 mod lsp_actions;
 mod refactor;
 mod references;
@@ -20,10 +21,12 @@ use crate::editor::{Diag, EditorStyle, OpenDoc, Severity, popup_anchor};
 use crate::find_bar::{FindBar, FindKey};
 
 type FindCache = (DocumentId, i32, FindKey);
+use crate::git::{GitAction, GitState};
 use crate::palette::{Palette, PaletteData, PaletteResult, WsSymbol};
 use crate::panels::{self, BottomTab, FindPanelAction, FindState, Problem, References};
 use crate::settings_ui::{self, SettingsAction};
 use crate::tasks::{self, TaskEvent};
+use crate::terminal::Terminal;
 use crate::{commands, theme};
 
 struct Project {
@@ -102,6 +105,9 @@ pub struct PhorgeApp {
     ws_results: Vec<WsSymbol>,
     pending_ws: Option<i64>,
     symbol_index: Vec<WsSymbol>,
+    debug: debug::DebugState,
+    git: GitState,
+    terminal: Option<Terminal>,
 }
 
 impl PhorgeApp {
@@ -167,6 +173,9 @@ impl PhorgeApp {
             ws_results: Vec::new(),
             pending_ws: None,
             symbol_index: Vec::new(),
+            debug: debug::DebugState::default(),
+            git: GitState::default(),
+            terminal: None,
         };
         app.reload_config_dependents(&cc.egui_ctx);
 
@@ -344,6 +353,9 @@ impl PhorgeApp {
         if path == self.store.settings_path() {
             self.last_config_poll = 0.0;
             self.poll_config(ctx);
+        }
+        if self.git.loaded {
+            self.git_action(GitAction::Refresh);
         }
         if is_php && self.project.is_some() {
             tasks::index_symbols(self.tasks_tx.clone(), vec![path.clone()]);
@@ -841,6 +853,10 @@ impl PhorgeApp {
         bindings.sort_by_key(|(_, _, m)| {
             std::cmp::Reverse(u8::from(m.shift) + u8::from(m.alt) + u8::from(m.command))
         });
+        // The terminal gets every key except Alt chords (tool windows).
+        if ctx.memory(|m| m.has_focus(Terminal::id())) {
+            bindings.retain(|(_, _, m)| m.alt && !m.command);
+        }
         let mut fired = Vec::new();
         ctx.input_mut(|i| {
             for (cmd, sc, m) in &bindings {
@@ -855,6 +871,102 @@ impl PhorgeApp {
         for cmd in fired {
             self.run_command(ctx, &cmd);
         }
+    }
+
+    /// Saves and runs the active PHP file (with extra interpreter args).
+    fn run_php_file(&mut self, ctx: &Context, args: Vec<String>) {
+        let Some(od) = self.docs.get(self.active) else {
+            return;
+        };
+        if od.doc.is_dirty() {
+            self.save_doc(self.active, ctx);
+        }
+        let Some(path) = self.docs.get(self.active).and_then(|d| d.doc.path.clone()) else {
+            return;
+        };
+        let cwd = self.project.as_ref().map_or_else(
+            || path.parent().map(Path::to_path_buf).unwrap_or_default(),
+            |p| p.root.clone(),
+        );
+        self.run_output.clear();
+        self.settings.ui.show_bottom_panel = true;
+        self.bottom_tab = BottomTab::Run;
+        tasks::run_php(
+            self.tasks_tx.clone(),
+            self.settings.php.executable.clone(),
+            args,
+            path,
+            cwd,
+        );
+    }
+
+    fn terminal_tab(&mut self, ui: &mut egui::Ui) {
+        if self.terminal.as_ref().is_some_and(Terminal::has_exited) {
+            ui.horizontal(|ui| {
+                ui.weak("The shell exited.");
+                if ui.button("Restart").clicked() {
+                    self.terminal = None;
+                }
+            });
+        }
+        if self.terminal.is_none() {
+            let cwd = self
+                .project
+                .as_ref()
+                .map(|p| p.root.clone())
+                .or_else(|| std::env::current_dir().ok())
+                .unwrap_or_default();
+            let shell = crate::terminal::default_shell(&self.settings.terminal.shell);
+            match Terminal::spawn(&shell, &cwd, ui.ctx().clone()) {
+                Ok(t) => self.terminal = Some(t),
+                Err(e) => {
+                    ui.colored_label(
+                        theme::c32(self.theme.ui.error),
+                        format!("Cannot start `{shell}`: {e}"),
+                    );
+                    return;
+                }
+            }
+        }
+        if let Some(t) = &mut self.terminal {
+            let (fg, bg) = (
+                theme::c32(self.theme.ui.text),
+                theme::c32(self.theme.ui.editor_background),
+            );
+            t.show(ui, self.settings.editor.font_size, fg, bg);
+        }
+    }
+
+    fn show_tab(&mut self, tab: BottomTab) {
+        if self.settings.ui.show_bottom_panel && self.bottom_tab == tab {
+            self.settings.ui.show_bottom_panel = false;
+        } else {
+            self.settings.ui.show_bottom_panel = true;
+            self.bottom_tab = tab;
+            if tab == BottomTab::Terminal
+                && let Some(t) = &mut self.terminal
+            {
+                t.request_focus = true;
+            }
+        }
+    }
+
+    fn git_action(&mut self, action: GitAction) {
+        let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
+            return;
+        };
+        if let GitAction::Open(rel) = &action {
+            let path = root.join(rel);
+            self.open_file(&path);
+            return;
+        }
+        self.git.busy = true;
+        crate::git::run(
+            &self.tasks_tx,
+            root,
+            action,
+            self.git.message.trim().to_owned(),
+        );
     }
 
     fn run_command(&mut self, ctx: &Context, id: &str) {
@@ -953,29 +1065,34 @@ impl PhorgeApp {
                 .active_doc()
                 .into_iter()
                 .for_each(OpenDoc::toggle_comment),
-            "php.run" => {
-                let Some(od) = self.docs.get(self.active) else {
-                    return;
-                };
-                if od.doc.is_dirty() {
-                    self.save_doc(self.active, ctx);
+            "php.run" => self.run_php_file(ctx, Vec::new()),
+            "debug.file" => self.debug_file(ctx),
+            "debug.listen" => {
+                if self.debug.is_listening() {
+                    self.stop_listening();
+                } else {
+                    self.start_listening();
+                    self.settings.ui.show_bottom_panel = true;
+                    self.bottom_tab = BottomTab::Debug;
                 }
-                let Some(path) = self.docs.get(self.active).and_then(|d| d.doc.path.clone()) else {
-                    return;
-                };
-                let cwd = self.project.as_ref().map_or_else(
-                    || path.parent().map(Path::to_path_buf).unwrap_or_default(),
-                    |p| p.root.clone(),
-                );
-                self.run_output.clear();
-                self.settings.ui.show_bottom_panel = true;
-                self.bottom_tab = BottomTab::Run;
-                tasks::run_php(
-                    self.tasks_tx.clone(),
-                    self.settings.php.executable.clone(),
-                    path,
-                    cwd,
-                );
+            }
+            "debug.resume" => self.debug_send(phorge_debug::DebugCommand::Run),
+            "debug.step_over" => self.debug_send(phorge_debug::DebugCommand::StepOver),
+            "debug.step_into" => self.debug_send(phorge_debug::DebugCommand::StepInto),
+            "debug.step_out" => self.debug_send(phorge_debug::DebugCommand::StepOut),
+            "debug.stop" => self.debug_send(phorge_debug::DebugCommand::Stop),
+            "debug.toggle_breakpoint" => self.toggle_breakpoint_at_cursor(),
+            "view.terminal" => self.show_tab(BottomTab::Terminal),
+            "view.git" => self.show_tab(BottomTab::Git),
+            "view.debug" => self.show_tab(BottomTab::Debug),
+            "git.refresh" => self.git_action(GitAction::Refresh),
+            "git.commit" => {
+                self.show_tab(BottomTab::Git);
+                self.git.focus_message = true;
+            }
+            "terminal.restart" => {
+                self.terminal = None;
+                self.show_tab(BottomTab::Terminal);
             }
             "php.lint" => {
                 if let Some(path) = self.docs.get(self.active).and_then(|d| d.doc.path.clone()) {
@@ -1036,6 +1153,7 @@ impl PhorgeApp {
         let events: Vec<TaskEvent> = self.tasks_rx.try_iter().collect();
         for ev in events {
             match ev {
+                TaskEvent::Git(r) => self.git.apply(r),
                 TaskEvent::SymbolsIndexed { files, symbols } => {
                     let files: std::collections::HashSet<PathBuf> = files.into_iter().collect();
                     self.symbol_index.retain(|s| !files.contains(&s.path));
@@ -1214,6 +1332,10 @@ impl PhorgeApp {
                         "view.project_panel",
                         "view.structure_panel",
                         "view.bottom_panel",
+                        "view.terminal",
+                        "view.git",
+                        "view.debug",
+                        "git.commit",
                         "view.status_bar",
                         "view.menu_bar",
                         "view.zoom_in",
@@ -1224,7 +1346,19 @@ impl PhorgeApp {
                     }
                 });
                 ui.menu_button("Run", |ui| {
-                    for id in ["php.run", "php.lint", "lsp.restart"] {
+                    for id in [
+                        "php.run",
+                        "debug.file",
+                        "debug.listen",
+                        "debug.toggle_breakpoint",
+                        "debug.resume",
+                        "debug.step_over",
+                        "debug.step_into",
+                        "debug.step_out",
+                        "debug.stop",
+                        "php.lint",
+                        "lsp.restart",
+                    ] {
                         item(ui, id);
                     }
                 });
@@ -1389,6 +1523,7 @@ impl PhorgeApp {
         let problems = self.collect_problems();
         let mut goto: Option<(PathBuf, usize)> = None;
         let mut find_action = FindPanelAction::None;
+        let mut git_request = None;
         egui::TopBottomPanel::bottom("bottom")
             .resizable(true)
             .default_height(self.settings.ui.bottom_panel_height)
@@ -1408,6 +1543,14 @@ impl PhorgeApp {
                         format!("References ({})", self.references.items.len())
                     };
                     ui.selectable_value(&mut self.bottom_tab, BottomTab::References, refs);
+                    ui.selectable_value(&mut self.bottom_tab, BottomTab::Terminal, "Terminal");
+                    ui.selectable_value(&mut self.bottom_tab, BottomTab::Git, "Git");
+                    let dbg = if self.debug.paused_label() {
+                        "Debug ⏸"
+                    } else {
+                        "Debug"
+                    };
+                    ui.selectable_value(&mut self.bottom_tab, BottomTab::Debug, dbg);
                     ui.selectable_value(&mut self.bottom_tab, BottomTab::Log, "Language Server");
                 });
                 ui.separator();
@@ -1418,6 +1561,20 @@ impl PhorgeApp {
                         find_action = panels::find(ui, &mut self.find, root, &mut goto);
                     }
                     BottomTab::Run => panels::lines(ui, &self.run_output, "run"),
+                    BottomTab::Terminal => self.terminal_tab(ui),
+                    BottomTab::Git => {
+                        if self.project.is_none() {
+                            ui.weak("Open a project to use Git.");
+                        } else {
+                            if !self.git.loaded && !self.git.busy {
+                                git_request = Some(GitAction::Refresh);
+                            }
+                            if let Some(a) = self.git.ui(ui) {
+                                git_request = Some(a);
+                            }
+                        }
+                    }
+                    BottomTab::Debug => self.debug_panel(ui),
                     BottomTab::References => {
                         let root = self.project.as_ref().map(|p| p.root.as_path());
                         panels::references(ui, &self.references, root, &mut goto);
@@ -1428,6 +1585,9 @@ impl PhorgeApp {
                     }
                 }
             });
+        if let Some(a) = git_request {
+            self.git_action(a);
+        }
         if find_action == FindPanelAction::ReplaceAll {
             self.plan_replace_in_files();
         }
@@ -1463,6 +1623,7 @@ impl PhorgeApp {
         let mut close: Option<usize> = None;
         let mut trigger = false;
         let mut ctrl_click = false;
+        let mut gutter_click: Option<(usize, PathBuf)> = None;
         let popup_open = self.completion.is_some();
         let frame = egui::Frame::central_panel(&ctx.style())
             .fill(theme::c32(self.theme.ui.editor_background))
@@ -1507,12 +1668,22 @@ impl PhorgeApp {
                 });
             self.update_find_hits();
             self.find_bar_ui(ui);
+            let path = self.docs.get(self.active).and_then(|d| d.doc.path.clone());
+            let exec_line = self
+                .debug
+                .exec
+                .as_ref()
+                .filter(|(p, _)| Some(p) == path.as_ref())
+                .map(|(_, l)| *l);
             let style = EditorStyle {
                 theme: &self.theme,
                 settings: &self.settings.editor,
+                breakpoints: path.as_ref().and_then(|p| self.debug.breakpoints.get(p)),
+                exec_line,
             };
             if let Some(od) = self.docs.get_mut(self.active) {
                 let out = od.show(ui, &style, popup_open);
+                gutter_click = out.gutter_click.zip(path.clone());
                 trigger = out.completion_trigger;
                 ctrl_click = out.ctrl_clicked;
             }
@@ -1525,6 +1696,9 @@ impl PhorgeApp {
         }
         if ctrl_click {
             self.request_definition();
+        }
+        if let Some((line, path)) = gutter_click {
+            self.toggle_breakpoint(&path, line);
         }
     }
 
@@ -1639,6 +1813,7 @@ impl eframe::App for PhorgeApp {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.poll_config(ctx);
         self.poll_lsp(ctx);
+        self.poll_debug(ctx);
         self.poll_tasks();
 
         if ctx.input(|i| i.viewport().close_requested())
@@ -1721,7 +1896,8 @@ impl eframe::App for PhorgeApp {
             || self.references.running
             || self.pending_format.is_some()
             || self.pending_code_actions.is_some()
-            || self.pending_ws.is_some();
+            || self.pending_ws.is_some()
+            || self.debug.busy();
         if busy || self.status.is_some() {
             ctx.request_repaint_after(Duration::from_millis(150));
         }

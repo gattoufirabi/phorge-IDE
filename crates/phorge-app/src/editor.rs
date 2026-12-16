@@ -49,11 +49,17 @@ pub struct EditorOutput {
     pub completion_trigger: bool,
     /// Ctrl/Cmd + click: go to definition at the cursor.
     pub ctrl_clicked: bool,
+    /// A click in the gutter on this 1-based line (toggles a breakpoint).
+    pub gutter_click: Option<usize>,
 }
 
 pub struct EditorStyle<'a> {
     pub theme: &'a Theme,
     pub settings: &'a EditorSettings,
+    /// 1-based lines with a breakpoint.
+    pub breakpoints: Option<&'a std::collections::BTreeSet<usize>>,
+    /// 1-based line where the debugger is paused.
+    pub exec_line: Option<usize>,
 }
 
 enum Drag {
@@ -1313,7 +1319,12 @@ impl OpenDoc {
             let col_at = |p: Pos2| ((p.x - text_x) / char_w).round().max(0.0) as usize;
             let line_at =
                 |p: Pos2| (((p.y - origin.y) / row_h).floor().max(0.0) as usize).min(n_lines - 1);
-            if let Some(p) = pos {
+            let in_gutter = pos.is_some_and(|p| p.x < visible.left() + gutter_w);
+            if let Some(p) = pos.filter(|_| in_gutter) {
+                if pressed && resp.hovered() {
+                    out.gutter_click = Some(line_at(p) + 1);
+                }
+            } else if let Some(p) = pos {
                 if pressed && resp.hovered() {
                     resp.request_focus();
                     self.goal_cols = None;
@@ -1367,7 +1378,9 @@ impl OpenDoc {
             if !down {
                 self.drag = None;
             }
-            if resp.triple_clicked() {
+            if in_gutter {
+                // Gutter clicks never move the caret.
+            } else if resp.triple_clicked() {
                 if let Some(p) = pos {
                     let l = line_at(p);
                     let end = self
@@ -1420,7 +1433,16 @@ impl OpenDoc {
                         .count();
                     text_x + galley.pos_from_cursor(CCursor::new(ci)).min.x
                 };
-                if settings.highlight_current_line && line == primary_line && primary.is_empty() {
+                if style.exec_line == Some(line + 1) {
+                    painter.rect_filled(
+                        Rect::from_x_y_ranges(visible.x_range(), y..=y + row_h),
+                        0.0,
+                        c32(colors.warning).gamma_multiply(0.25),
+                    );
+                } else if settings.highlight_current_line
+                    && line == primary_line
+                    && primary.is_empty()
+                {
                     painter.rect_filled(
                         Rect::from_x_y_ranges(visible.x_range(), y..=y + row_h),
                         0.0,
@@ -1491,6 +1513,23 @@ impl OpenDoc {
                         char_w * 0.3,
                         *c,
                     );
+                }
+                if style.breakpoints.is_some_and(|b| b.contains(&(line + 1))) {
+                    let red = Color32::from_rgb(0xdb, 0x4b, 0x4b);
+                    painter.circle_filled(
+                        pos2(gx + char_w * 0.9, y + row_h * 0.5),
+                        row_h * 0.3,
+                        red,
+                    );
+                }
+                if style.exec_line == Some(line + 1) {
+                    let (cx, cy, h) = (gx + char_w * 0.9, y + row_h * 0.5, row_h * 0.3);
+                    let arrow = vec![pos2(cx - h, cy - h), pos2(cx + h, cy), pos2(cx - h, cy + h)];
+                    painter.add(egui::Shape::convex_polygon(
+                        arrow,
+                        c32(colors.warning),
+                        Stroke::NONE,
+                    ));
                 }
             }
 
@@ -1859,7 +1898,10 @@ mod tests {
         od.sels = vec![Sel::caret(0), Sel::caret(4)];
         od.paste("A\nB\n");
         assert_eq!(od.doc.text, "Aone\nB// one");
-        od.sels = vec![Sel { anchor: 0, head: od.doc.text.len() }];
+        od.sels = vec![Sel {
+            anchor: 0,
+            head: od.doc.text.len(),
+        }];
         od.indent(&set);
         assert!(od.doc.text.starts_with("    Aone\n    B"));
         od.outdent(&set);

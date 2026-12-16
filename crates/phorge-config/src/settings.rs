@@ -13,6 +13,8 @@ pub struct Settings {
     pub php: PhpSettings,
     pub lsp: LspSettings,
     pub project: ProjectSettings,
+    pub terminal: TerminalSettings,
+    pub debug: DebugSettings,
     /// Overrides of the default key bindings: command id -> shortcut,
     /// e.g. `"palette.open" = "Ctrl+Shift+A"`. An empty string unbinds.
     pub keymap: BTreeMap<String, String>,
@@ -27,6 +29,8 @@ impl Default for Settings {
             php: PhpSettings::default(),
             lsp: LspSettings::default(),
             project: ProjectSettings::default(),
+            terminal: TerminalSettings::default(),
+            debug: DebugSettings::default(),
             keymap: BTreeMap::new(),
         }
     }
@@ -115,6 +119,26 @@ impl Default for UiSettings {
             corner_radius: 4,
             reopen_last_project: true,
         }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TerminalSettings {
+    /// Shell command with arguments; empty = PowerShell on Windows, $SHELL elsewhere.
+    pub shell: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DebugSettings {
+    /// Port Phorge listens on for Xdebug (xdebug.client_port).
+    pub port: u16,
+}
+
+impl Default for DebugSettings {
+    fn default() -> Self {
+        Self { port: 9003 }
     }
 }
 

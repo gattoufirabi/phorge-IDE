@@ -8,7 +8,8 @@ mod theme;
 
 pub use keymap::{Keymap, Shortcut, default_keymap};
 pub use settings::{
-    EditorSettings, LspSettings, PanelSide, PhpSettings, ProjectSettings, Settings, UiSettings,
+    DebugSettings, EditorSettings, LspSettings, PanelSide, PhpSettings, ProjectSettings, Settings,
+    TerminalSettings, UiSettings,
 };
 pub use store::{ConfigError, ConfigStore};
 pub use theme::{Color, Theme, UiColors, builtin_themes};
