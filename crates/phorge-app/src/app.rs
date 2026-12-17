@@ -895,10 +895,14 @@ impl PhorgeApp {
                 continue;
             }
             self.servers_tried.insert(spec.name.clone());
-            let init = spec
+            let mut init = spec
                 .initialization_options
                 .as_ref()
                 .and_then(|t| serde_json::to_value(t).ok());
+            let mut spec = spec;
+            if spec.command.contains("typescript-language-server") {
+                init = adapt_typescript(&root, &mut spec, init);
+            }
             match LspClient::spawn(&spec.command, &spec.args, &root, init) {
                 Ok((client, rx)) => {
                     self.lsp_status = format!("{}: starting {}…", spec.name, spec.command);
@@ -2988,6 +2992,62 @@ pub(crate) fn strip_unc(p: PathBuf) -> PathBuf {
     let s = p.to_string_lossy();
     s.strip_prefix(r"\\?\")
         .map_or_else(|| p.clone(), PathBuf::from)
+}
+
+/// The TypeScript server to start, from the TypeScript that is installed
+/// (the project's, else the global one): TypeScript 7 has a native server
+/// (`tsc --lsp --stdio`); older versions go through
+/// typescript-language-server, told where `tsserver` is.
+fn adapt_typescript(
+    root: &Path,
+    spec: &mut phorge_config::LanguageServer,
+    init: Option<serde_json::Value>,
+) -> Option<serde_json::Value> {
+    let local = root.join("node_modules").join("typescript");
+    let global = || {
+        let mut cmd = tasks::shell("npm root -g");
+        tasks::no_window(&mut cmd);
+        let out = cmd.output().ok()?;
+        Some(PathBuf::from(String::from_utf8_lossy(&out.stdout).trim()).join("typescript"))
+    };
+    let Some(ts) = (if local.is_dir() {
+        Some(local.clone())
+    } else {
+        global().filter(|g| g.is_dir())
+    }) else {
+        return init;
+    };
+    let major = std::fs::read_to_string(ts.join("package.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| {
+            v["version"]
+                .as_str()?
+                .split('.')
+                .next()?
+                .parse::<u32>()
+                .ok()
+        })
+        .unwrap_or(0);
+    if major >= 7 {
+        let project_tsc = root
+            .join("node_modules")
+            .join(".bin")
+            .join(if cfg!(windows) { "tsc.cmd" } else { "tsc" });
+        spec.command = if local.is_dir() && project_tsc.is_file() {
+            project_tsc.display().to_string()
+        } else {
+            "tsc".into()
+        };
+        spec.args = vec!["--lsp".into(), "--stdio".into()];
+        return init;
+    }
+    if local.is_dir() || init.as_ref().is_some_and(|v| v.get("tsserver").is_some()) {
+        return init;
+    }
+    let mut v = init.unwrap_or_else(|| serde_json::json!({}));
+    v["tsserver"] = serde_json::json!({ "path": ts.join("lib").display().to_string() });
+    Some(v)
 }
 
 /// One line of a menu.

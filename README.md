@@ -257,8 +257,10 @@ Open a folder whose `package.json` depends on `react` or `next` (it can also be 
 The framework panel (Alt+6) then lists the Next.js pages and route handlers (App and Pages routers, with their HTTP
 methods), the React components of `.jsx` / `.tsx` files and the `package.json` scripts, run with the project's package
 manager. Ctrl+Click on an import opens the file, following `paths` aliases such as `@/*` in `tsconfig.json` /
-`jsconfig.json`. For completion, type information and rename, install the TypeScript language server once
-(`npm install -g typescript typescript-language-server`); Phorge starts it when you open a JS / TS file. Install the React
+`jsconfig.json`. For completion, type information and rename, install TypeScript once (`npm install -g typescript`):
+with TypeScript 7 Phorge uses its built-in server (`tsc --lsp --stdio`); with older versions also install
+`typescript-language-server`. The project's own `node_modules/typescript` wins over the global one. Phorge starts the
+server when you open a JS / TS file. Install the React
 and Next.js plugins from Plugins > Manage Plugins for snippets (`rfc`, `us`, `ue`, `npage`, `nget`, …). Try
 `examples/next-demo`.
 

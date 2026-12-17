@@ -1,5 +1,5 @@
 //! Manual check against a real server:
-//! `cargo run -p phorge-lsp --example smoke -- <server-cmd> <project-dir> <file.php> <line> <col>`
+//! `cargo run -p phorge-lsp --example smoke -- <server-cmd> <project-dir> <file> <line> <col>`
 
 use std::time::{Duration, Instant};
 
@@ -13,7 +13,17 @@ fn main() -> anyhow::Result<()> {
         std::path::Path::new(&a[2]),
     );
     let (line, col): (u32, u32) = (a[3].parse()?, a[4].parse()?);
-    let (client, rx) = LspClient::spawn(cmd, &["--stdio".into()], root, None)?;
+    // Optional 6th argument: initializationOptions as JSON.
+    let init = a.get(5).and_then(|j| serde_json::from_str(j).ok());
+    let (client, rx) = {
+        // `tsc` (TypeScript 7) takes `--lsp --stdio`; others `--stdio`.
+        let args: Vec<String> = if cmd == "tsc" {
+            vec!["--lsp".into(), "--stdio".into()]
+        } else {
+            vec!["--stdio".into()]
+        };
+        LspClient::spawn(cmd, &args, root, init)?
+    };
     let deadline = Instant::now() + Duration::from_secs(60);
     let text = std::fs::read_to_string(file)?;
     let u = uri::from_path(file)?;
@@ -25,7 +35,14 @@ fn main() -> anyhow::Result<()> {
         match ev {
             LspEvent::Ready { server_name } => {
                 println!("ready: {server_name}");
-                client.did_open(&u, "php", &text, 1)?;
+                let lang = match file.extension().and_then(|e| e.to_str()) {
+                    Some("tsx") => "typescriptreact",
+                    Some("jsx") => "javascriptreact",
+                    Some("ts") => "typescript",
+                    Some("js") => "javascript",
+                    _ => "php",
+                };
+                client.did_open(&u, lang, &text, 1)?;
                 std::thread::sleep(Duration::from_secs(3)); // let it index
                 client.completion(&u, line, col)?;
                 client.definition(&u, line, col.saturating_sub(1))?;

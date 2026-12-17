@@ -43,16 +43,25 @@ pub fn to_path(uri: &Uri) -> Option<PathBuf> {
     let decoded = String::from_utf8(bytes).ok()?;
     // "/C:/x" -> "C:/x" on Windows.
     let is_drive = decoded.len() > 2 && decoded.as_bytes()[2] == b':' && decoded.starts_with('/');
-    Some(PathBuf::from(if is_drive {
-        &decoded[1..]
-    } else {
-        &decoded[..]
-    }))
+    if is_drive {
+        // Some servers send `f:/…`: use the upper-case drive letter Windows
+        // paths have elsewhere, so the same file isn't opened twice.
+        let mut p = decoded[1..].to_owned();
+        p[..1].make_ascii_uppercase();
+        return Some(PathBuf::from(p));
+    }
+    Some(PathBuf::from(decoded))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drive_letters_are_upper_case() {
+        let u = Uri::from_str("file:///f:/DEV/a.ts").unwrap();
+        assert_eq!(to_path(&u), Some(PathBuf::from("F:/DEV/a.ts")));
+    }
 
     #[test]
     fn round_trip_with_spaces_and_unicode() {

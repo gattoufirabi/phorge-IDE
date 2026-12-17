@@ -533,6 +533,15 @@ fn reader_loop(
                 };
                 if let Some(err) = msg.get("error") {
                     let _ = tx.send(LspEvent::Log(format!("request {id} failed: {err}")));
+                    // A server that cannot initialise is not usable.
+                    if matches!(kind, Pending::Initialize) {
+                        let why = err["message"]
+                            .as_str()
+                            .unwrap_or("initialize failed")
+                            .to_owned();
+                        let _ = tx.send(LspEvent::Exited(why));
+                        continue;
+                    }
                 }
                 // On error `result` is null, which still yields an (empty) answer.
                 if let Some(event) = handle_response(kind, id, msg["result"].clone(), stdin) {
