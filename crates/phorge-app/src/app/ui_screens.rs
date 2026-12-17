@@ -600,6 +600,24 @@ fn ui_screens() {
     .all(|l| ui.find(l).is_some());
     ui.check(start, "the start screen shows actions and projects");
     ui.shot("24-start-dark");
+    // Hovering a project row must not move any row (no jumping / flicker).
+    let names = ["demo-project", "laravel-demo", "next-demo"];
+    let before: Vec<Option<Rect>> = names.iter().map(|n| ui.find(n)).collect();
+    let mut stable = before.iter().all(Option::is_some);
+    for r in before.iter().flatten() {
+        ui.pointer = r.center();
+        ui.run(vec![Event::PointerMoved(r.center())]);
+        ui.frames(3);
+        let now: Vec<Option<Rect>> = names.iter().map(|n| ui.find(n)).collect();
+        stable &= now == before;
+    }
+    ui.check(stable, "project rows keep their place when hovered");
+    if let Some(r) = ui.find("laravel-demo") {
+        ui.pointer = r.center();
+        ui.run(vec![Event::PointerMoved(r.center())]);
+        ui.frames(3);
+    }
+    ui.shot("24b-start-hover");
     ui.app.settings.theme = "Phorge Light".into();
     let ctx = ui.ctx.clone();
     ui.app.settings_changed(&ctx);

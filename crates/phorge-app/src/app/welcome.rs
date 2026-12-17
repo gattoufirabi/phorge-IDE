@@ -466,40 +466,46 @@ fn project_row(
     );
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &name));
 
-    // Star (always shown when saved) and remove, on top of the row.
+    // Star (always shown when saved) and remove, on top of the row. They
+    // are hit areas painted by hand: `ui.put` would move the layout
+    // cursor, so rows jumped when the buttons appeared on hover.
     let mut out = None;
     let btn = vec2(26.0, 26.0);
     let star_rect = Rect::from_center_size(rect.right_center() - vec2(22.0, 0.0), btn);
+    let icon_button = |r: Rect, salt: &str, glyph: &str, color: Color32, tip: &str| {
+        let resp = ui
+            .interact(r, resp.id.with(salt), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(tip);
+        if resp.hovered() {
+            p.rect_filled(r, CornerRadius::same(6), hover.gamma_multiply(1.6));
+        }
+        p.text(
+            r.center(),
+            Align2::CENTER_CENTER,
+            glyph,
+            FontId::proportional(15.0),
+            color,
+        );
+        resp.clicked()
+    };
     if is_saved || hovered {
-        let star = if is_saved { "★" } else { "☆" };
-        let color = if is_saved {
-            Color32::from_rgb(0xf5, 0xb8, 0x2e)
-        } else {
-            muted
-        };
-        let r = ui
-            .put(
-                star_rect,
-                egui::Button::new(RichText::new(star).size(15.0).color(color)).frame(false),
+        let (glyph, color, tip) = if is_saved {
+            (
+                "★",
+                Color32::from_rgb(0xf5, 0xb8, 0x2e),
+                "Remove from saved projects",
             )
-            .on_hover_text(if is_saved {
-                "Remove from saved projects"
-            } else {
-                "Save for quick access"
-            });
-        if r.clicked() {
+        } else {
+            ("☆", muted, "Save for quick access")
+        };
+        if icon_button(star_rect, "star", glyph, color, tip) {
             out = Some(Click::ToggleSaved(path.to_path_buf()));
         }
     }
     if !is_saved && hovered {
         let x_rect = star_rect.translate(vec2(-28.0, 0.0));
-        let r = ui
-            .put(
-                x_rect,
-                egui::Button::new(RichText::new("×").size(15.0).color(muted)).frame(false),
-            )
-            .on_hover_text("Remove from recent projects");
-        if r.clicked() {
+        if icon_button(x_rect, "forget", "×", muted, "Remove from recent projects") {
             out = Some(Click::Forget(path.to_path_buf()));
         }
     }
