@@ -76,7 +76,12 @@ pub fn index_symbols(tx: Sender<TaskEvent>, files: Vec<PathBuf>) {
             .into_iter()
             .filter(|p| {
                 phorge_syntax::Lang::from_path(p).is_some_and(|l| {
-                    matches!(l, phorge_syntax::Lang::Php | phorge_syntax::Lang::Go) || l.is_script()
+                    matches!(
+                        l,
+                        phorge_syntax::Lang::Php
+                            | phorge_syntax::Lang::Go
+                            | phorge_syntax::Lang::Python
+                    ) || l.is_script()
                 })
             })
             .collect();

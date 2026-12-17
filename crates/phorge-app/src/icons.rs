@@ -25,7 +25,8 @@ fn folder_color(name: &str) -> Color32 {
         "resources" | "public" | "assets" | "static" | "views" | "templates" | "lang"
         | "translations" | "styles" => rgb(0xc7, 0x9a, 0x4b),
         "vendor" | "node_modules" | "dist" | "build" | "var" | "storage" | "cache" | ".next"
-        | "coverage" => rgb(0xc2, 0x76, 0x3e),
+        | "coverage" | ".venv" | "venv" | "__pycache__" | ".pytest_cache" | ".mypy_cache"
+        | ".ruff_cache" => rgb(0xc2, 0x76, 0x3e),
         "config" | "database" | "migrations" | "bootstrap" | "bin" => rgb(0x9a, 0x86, 0xc9),
         n if n.starts_with('.') => rgb(0x6f, 0x73, 0x7a),
         _ => rgb(0x8c, 0x9b, 0xb0),
@@ -211,6 +212,9 @@ pub fn file(p: &Painter, r: Rect, name: &str) {
         "tsconfig.json" | "jsconfig.json" => {
             return badge(p, r, rgb(0x31, 0x78, 0xc6), white, "{}");
         }
+        "requirements.txt" | "pyproject.toml" | "setup.py" | "setup.cfg" | "pipfile" => {
+            return badge(p, r, rgb(0x37, 0x76, 0xab), white, "Py");
+        }
         "go.mod" | "go.work" => return badge(p, r, rgb(0x00, 0x7d, 0x9c), white, "M"),
         "go.sum" | "go.work.sum" => return lock(p, r),
         _ => {}
@@ -231,6 +235,8 @@ pub fn file(p: &Painter, r: Rect, name: &str) {
         "jsx" | "tsx" => react(p, r),
         "vue" => badge(p, r, rgb(0x41, 0xb8, 0x83), white, "V"),
         "go" => badge(p, r, rgb(0x00, 0xad, 0xd8), white, "Go"),
+        "py" | "pyi" | "pyw" => python(p, r),
+        "ipynb" => badge(p, r, rgb(0xf3, 0x76, 0x26), white, "Nb"),
         "twig" => badge(p, r, rgb(0x8b, 0xc3, 0x4a), dark, "T"),
         "json" | "jsonc" => glyph(p, r, rgb(0xe0, 0xa0, 0x4c), "{}", 11.0),
         "css" => glyph(p, r, rgb(0x4e, 0x9a, 0xd9), "#", 13.0),
@@ -246,6 +252,25 @@ pub fn file(p: &Painter, r: Rect, name: &str) {
         "txt" | "log" => paper(p, r, rgb(0x9a, 0x9d, 0xa3), true),
         _ => paper(p, r, rgb(0x8c, 0x90, 0x96), false),
     }
+}
+
+/// Python: the blue and yellow halves of the logo, as two rounded squares.
+fn python(p: &Painter, r: Rect) {
+    let c = r.center();
+    let blue = rgb(0x37, 0x76, 0xab);
+    let yellow = rgb(0xff, 0xd4, 0x3b);
+    p.rect_filled(
+        Rect::from_min_size(c + vec2(-6.5, -6.5), vec2(8.0, 8.0)),
+        2.5,
+        blue,
+    );
+    p.rect_filled(
+        Rect::from_min_size(c + vec2(-1.5, -1.5), vec2(8.0, 8.0)),
+        2.5,
+        yellow,
+    );
+    p.circle_filled(c + vec2(-4.0, -4.0), 1.0, Color32::WHITE);
+    p.circle_filled(c + vec2(4.0, 4.0), 1.0, Color32::WHITE);
 }
 
 /// A small chevron pointing right (closed) or down (open).

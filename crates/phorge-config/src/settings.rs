@@ -396,8 +396,18 @@ impl LanguageServer {
 
     /// Servers Phorge knows out of the box (a settings entry with the same
     /// name replaces one, e.g. to turn it off).
+    /// `npm install -g pyright` (or `pip install pyright`)
+    pub fn pyright() -> Self {
+        Self {
+            name: "Python".into(),
+            command: "pyright-langserver".into(),
+            extensions: vec!["py".into(), "pyi".into()],
+            ..Self::default()
+        }
+    }
+
     pub fn builtin() -> Vec<Self> {
-        vec![Self::typescript(), Self::gopls()]
+        vec![Self::typescript(), Self::gopls(), Self::pyright()]
     }
 
     pub fn handles(&self, path: &std::path::Path) -> bool {

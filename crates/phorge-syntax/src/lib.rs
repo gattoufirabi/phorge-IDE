@@ -94,6 +94,7 @@ impl SyntaxTree {
                 Lang::Php => outline::compute(t, &self.text),
                 l if l.is_script() => outline::compute_script(t, &self.text),
                 Lang::Go => outline::compute_go(t, &self.text),
+                Lang::Python => outline::compute_python(t, &self.text),
                 _ => Vec::new(),
             })
             .unwrap_or_default()
@@ -274,6 +275,44 @@ mod tests {
             ]
         );
         assert_eq!(Lang::language_id(std::path::Path::new("x/main.go")), "go");
+    }
+
+    #[test]
+    fn python_parses_highlights_and_outlines() {
+        let py = "import os\n\nMAX = 3\n\n\n@dataclass\nclass User:\n    name: str\n\n    def greet(self) -> str:\n        return f\"hi {self.name}\"\n\n    @property\n    def upper(self):\n        return self.name.upper()\n\n\nasync def main():\n    print(User('Ada').greet())\n";
+        let t = SyntaxTree::new(Lang::Python, py);
+        assert!(t.errors(5).is_empty(), "{:?}", t.errors(5));
+        let spans = t.highlights();
+        let kind_of = |needle: &str| {
+            let at = py.find(needle).unwrap();
+            spans
+                .iter()
+                .find(|s| s.start <= at && at < s.end)
+                .map(|s| s.kind)
+        };
+        assert_eq!(kind_of("import"), Some(HighlightKind::Keyword));
+        assert_eq!(kind_of("'Ada'"), Some(HighlightKind::String));
+        let outline = t.outline();
+        let names: Vec<(OutlineKind, String)> =
+            outline.iter().map(|i| (i.kind, i.name.clone())).collect();
+        assert_eq!(
+            names,
+            vec![
+                (OutlineKind::Constant, "MAX".to_owned()),
+                (OutlineKind::Class, "User".to_owned()),
+                (OutlineKind::Function, "main".to_owned()),
+            ]
+        );
+        let methods: Vec<&str> = outline[1]
+            .children
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect();
+        assert_eq!(methods, ["greet", "upper"]);
+        assert_eq!(
+            Lang::language_id(std::path::Path::new("app/main.py")),
+            "python"
+        );
     }
 
     #[test]

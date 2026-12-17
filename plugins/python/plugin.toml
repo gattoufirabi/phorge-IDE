@@ -1,0 +1,64 @@
+name = "Python"
+description = "Python snippets (def, class, dataclass, main guard, pytest…), run file, pytest, pip, venv, and Ruff / Black formatting. Completion and navigation come from Pyright."
+templates = ["templates.toml"]
+
+[[commands]]
+id = "run-file"
+title = "Run current file"
+run = "python {file}"
+files = "*.py"
+save_before = true
+keybinding = "Ctrl+Alt+Shift+Y"
+
+[[commands]]
+id = "pytest"
+title = "pytest"
+run = "python -m pytest -q"
+save_before = true
+
+[[commands]]
+id = "pytest-file"
+title = "pytest current file"
+run = "python -m pytest -q {file}"
+files = "*.py"
+save_before = true
+
+[[commands]]
+id = "venv"
+title = "Create .venv"
+run = "python -m venv .venv"
+
+[[commands]]
+id = "pip-install"
+title = "pip install -r requirements.txt"
+run = "python -m pip install -r requirements.txt"
+
+[[commands]]
+id = "ruff-format"
+title = "Format file with Ruff"
+run = "ruff format --stdin-filename {file} -"
+files = "*.py"
+input = "file"
+output = "replace_file"
+keybinding = "Ctrl+Alt+Shift+F"
+
+[[commands]]
+id = "ruff-fix"
+title = "Ruff: fix file"
+run = "ruff check --fix {file}"
+files = "*.py"
+save_before = true
+output = "reload"
+
+[[commands]]
+id = "black"
+title = "Format file with Black"
+run = "black -q -"
+files = "*.py"
+input = "file"
+output = "replace_file"
+
+# Uncomment to format Python files with Ruff on every save.
+# [[on_save]]
+# pattern = "*.py"
+# command = "ruff-format"

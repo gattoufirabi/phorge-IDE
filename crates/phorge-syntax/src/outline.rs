@@ -257,6 +257,69 @@ pub(crate) fn compute_go(tree: &Tree, text: &str) -> Vec<OutlineItem> {
     out
 }
 
+/// Outline of Python: classes with their methods, functions (decorated
+/// ones too) and module-level assignments.
+pub(crate) fn compute_python(tree: &Tree, text: &str) -> Vec<OutlineItem> {
+    let mut out = Vec::new();
+    collect_python(tree.root_node(), text, &mut out, true);
+    out
+}
+
+fn collect_python(node: Node<'_>, text: &str, out: &mut Vec<OutlineItem>, module: bool) {
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        // `@decorator` wraps the definition.
+        let def = if child.kind() == "decorated_definition" {
+            child.child_by_field_name("definition").unwrap_or(child)
+        } else {
+            child
+        };
+        let item = |kind, n: Node<'_>| OutlineItem {
+            kind,
+            name: text[n.byte_range()].to_owned(),
+            name_byte: n.start_byte(),
+            children: Vec::new(),
+        };
+        match def.kind() {
+            "class_definition" => {
+                let Some(name) = def.child_by_field_name("name") else {
+                    continue;
+                };
+                let mut it = item(OutlineKind::Class, name);
+                if let Some(body) = def.child_by_field_name("body") {
+                    collect_python(body, text, &mut it.children, false);
+                }
+                out.push(it);
+            }
+            "function_definition" => {
+                let kind = if module {
+                    OutlineKind::Function
+                } else {
+                    OutlineKind::Method
+                };
+                out.extend(def.child_by_field_name("name").map(|n| item(kind, n)));
+            }
+            "expression_statement" if module => {
+                let mut c = def.walk();
+                for a in def
+                    .named_children(&mut c)
+                    .filter(|a| a.kind() == "assignment")
+                {
+                    if let Some(left) = a
+                        .child_by_field_name("left")
+                        .filter(|l| l.kind() == "identifier")
+                    {
+                        out.push(item(OutlineKind::Constant, left));
+                    }
+                }
+            }
+            "if_statement" | "try_statement" if module => collect_python(def, text, out, true),
+            "block" => collect_python(def, text, out, module),
+            _ => {}
+        }
+    }
+}
+
 fn push_named_descendants(
     node: Node<'_>,
     kind: &str,

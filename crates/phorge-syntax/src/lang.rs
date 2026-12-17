@@ -13,6 +13,7 @@ pub enum Lang {
     Css,
     Json,
     Go,
+    Python,
 }
 
 impl Lang {
@@ -32,6 +33,7 @@ impl Lang {
             "css" => Self::Css,
             "json" | "jsonc" => Self::Json,
             "go" => Self::Go,
+            "py" | "pyi" | "pyw" => Self::Python,
             _ => return None,
         })
     }
@@ -56,6 +58,7 @@ impl Lang {
             "json" => "json",
             "vue" => "vue",
             "go" => "go",
+            "py" | "pyi" | "pyw" => "python",
             "html" => "html",
             _ => "php",
         }
@@ -70,6 +73,7 @@ impl Lang {
             Self::Css => "CSS",
             Self::Json => "JSON",
             Self::Go => "Go",
+            Self::Python => "Python",
         }
     }
 
@@ -82,6 +86,7 @@ impl Lang {
             Self::Go => 2,
             Self::Css => 3,
             Self::Json => 4,
+            Self::Python => 5,
         }
     }
 
@@ -122,6 +127,10 @@ impl Lang {
             Self::Go => (
                 tree_sitter_go::LANGUAGE.into(),
                 tree_sitter_go::HIGHLIGHTS_QUERY.to_owned(),
+            ),
+            Self::Python => (
+                tree_sitter_python::LANGUAGE.into(),
+                tree_sitter_python::HIGHLIGHTS_QUERY.to_owned(),
             ),
         }
     }

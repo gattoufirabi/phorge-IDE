@@ -33,6 +33,7 @@ Every part of the interface is configurable: themes, layout, fonts, behaviour an
 | Terminal | Real pseudo-terminal (ConPTY on Windows) with a VT100 emulator, colours and scrollback (Alt+F12) |
 | JavaScript & TypeScript | Highlighting, outline, syntax errors and Go to Symbol for JS, JSX, TS and TSX; CSS and JSON highlighting. Completion, navigation and rename through `typescript-language-server` (or any server per file type) |
 | Go | Highlighting, outline and Go to Symbol for `.go` files; completion, navigation, rename and diagnostics through `gopls` (started automatically). The Go plugin adds go run / test / vet / mod tidy, gofmt and snippets (`iferr`, `fn`, `st`, `tt`, `hf`…). Try `examples/go-demo` |
+| Python | Highlighting, outline (classes, methods, functions, module variables) and Go to Symbol; completion, types and navigation through Pyright (`npm install -g pyright`). The Python plugin adds run file, pytest, venv, pip, Ruff / Black and snippets (`main`, `def`, `dc`, `test`…). Try `examples/python-demo` |
 | React & Next.js | Detected from `package.json`. Framework panel: Next.js pages and API routes, React components, npm / pnpm / yarn / bun scripts. Ctrl+Click on imports (with tsconfig aliases) and components. Snippets via the React and Next.js plugins |
 | Plugins | Plugin Manager (Plugins > Manage Plugins) with bundled React, Next.js, Theme Pack and High Contrast plugins. TOML plugins that wrap external tools (placeholders, stdin, five output modes, key bindings, on-save hooks), and sandboxed WebAssembly plugins that run inside the IDE with their own panels |
 | Workflow | Problems panel, session restore, atomic saves (CRLF preserved), trim whitespace / final newline on save, unsaved-changes guard |
@@ -208,7 +209,8 @@ extensions = ["vue"]
 ```
 
 **Plugins > Manage Plugins** lists installed plugins (turn each one on or off) and installs the plugins bundled with
-Phorge in one click: **Go** (go run / test / vet, gofmt, snippets), **React** (component and hook snippets, Prettier, ESLint, npm scripts), **Next.js** (page, layout,
+Phorge in one click: **Go** (go run / test / vet, gofmt, snippets), **Python** (run, pytest, venv, Ruff / Black,
+snippets), **React** (component and hook snippets, Prettier, ESLint, npm scripts), **Next.js** (page, layout,
 route handler, server action and metadata snippets; next dev / build / lint), **Theme Pack** (Dracula, Nord, Gruvbox Dark,
 One Dark, Tokyo Night, Catppuccin Mocha and Latte, Solarized Light) and **High Contrast** (dark and light). Their
 sources are in `plugins/`.
