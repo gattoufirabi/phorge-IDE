@@ -103,7 +103,11 @@ pub struct UiSettings {
     pub structure_panel_side: PanelSide,
     pub structure_panel_width: f32,
     pub show_bottom_panel: bool,
+    /// Old fixed height in points; kept so existing settings files load.
     pub bottom_panel_height: f32,
+    /// Height the bottom tool window opens at, as a share of the window
+    /// (0.25 = a quarter). Dragging resizes it until it is closed again.
+    pub bottom_panel_ratio: f32,
     pub show_status_bar: bool,
     pub show_menu_bar: bool,
     /// The old layout: a full menu bar and a row of panel tabs, instead of
@@ -128,6 +132,7 @@ impl Default for UiSettings {
             structure_panel_width: 220.0,
             show_bottom_panel: true,
             bottom_panel_height: 180.0,
+            bottom_panel_ratio: 0.25,
             show_status_bar: true,
             show_menu_bar: true,
             classic_layout: false,

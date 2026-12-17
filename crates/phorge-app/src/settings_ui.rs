@@ -61,6 +61,10 @@ pub fn show(
                     ui.checkbox(&mut s.ui.classic_layout, "Classic layout (full menu bar, panel tabs)");
                     ui.checkbox(&mut s.ui.show_status_bar, "Status bar");
                     ui.checkbox(&mut s.ui.show_bottom_panel, "Bottom panel");
+                    let mut pct = (s.ui.bottom_panel_ratio * 100.0).round();
+                    if ui.add(Slider::new(&mut pct, 10.0..=80.0).suffix("%").text("Bottom panel opens at (window height)")).changed() {
+                        s.ui.bottom_panel_ratio = pct / 100.0;
+                    }
                     side(ui, "Project panel", &mut s.ui.show_project_panel, &mut s.ui.project_panel_side);
                     side(ui, "Structure panel", &mut s.ui.show_structure_panel, &mut s.ui.structure_panel_side);
                     ui.checkbox(&mut s.ui.reopen_last_project, "Reopen last project on startup");

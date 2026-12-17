@@ -41,6 +41,7 @@ fn main() -> anyhow::Result<()> {
                     Some("ts") => "typescript",
                     Some("js") => "javascript",
                     Some("go") => "go",
+                    Some("py") => "python",
                     _ => "php",
                 };
                 client.did_open(&u, lang, &text, 1)?;

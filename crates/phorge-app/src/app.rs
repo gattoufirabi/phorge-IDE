@@ -163,6 +163,10 @@ pub struct PhorgeApp {
     tests: TestState,
     plugins: Vec<phorge_config::Plugin>,
     plugin_mgr: plugin_manager::PluginManager,
+    /// Whether the bottom panel was shown last frame, and how many times it
+    /// has been opened (its panel id).
+    bottom_open: bool,
+    bottom_gen: u32,
     /// Navigation history (file, byte) and the position in it.
     nav: Vec<(PathBuf, usize)>,
     nav_pos: usize,
@@ -257,6 +261,8 @@ impl PhorgeApp {
             tests: TestState::default(),
             plugins: Vec::new(),
             plugin_mgr: plugin_manager::PluginManager::default(),
+            bottom_open: false,
+            bottom_gen: 0,
             nav: Vec::new(),
             nav_pos: 0,
             recent: Vec::new(),
@@ -2445,16 +2451,25 @@ impl PhorgeApp {
 
     fn bottom_panel(&mut self, ctx: &Context) {
         if !self.settings.ui.show_bottom_panel {
+            self.bottom_open = false;
             return;
         }
+        // Each opening is a new panel id, so it opens at the configured share
+        // of the window again (egui remembers a dragged height per id).
+        if !self.bottom_open {
+            self.bottom_open = true;
+            self.bottom_gen = self.bottom_gen.wrapping_add(1);
+        }
+        let open_height =
+            ctx.screen_rect().height() * self.settings.ui.bottom_panel_ratio.clamp(0.1, 0.8);
         let problems = self.collect_problems();
         let mut goto: Option<(PathBuf, usize)> = None;
         let mut find_action = FindPanelAction::None;
         let mut git_request = None;
         let mut test_request = None;
-        egui::TopBottomPanel::bottom("bottom")
+        egui::TopBottomPanel::bottom(egui::Id::new(("bottom", self.bottom_gen)))
             .resizable(true)
-            .default_height(self.settings.ui.bottom_panel_height)
+            .default_height(open_height)
             .show(ctx, |ui| {
                 if !self.settings.ui.classic_layout {
                     self.tool_header(ui);
