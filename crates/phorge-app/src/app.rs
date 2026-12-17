@@ -29,6 +29,8 @@ macro_rules! active_lsp {
 }
 
 mod api_export_ui;
+mod file_dialog;
+use file_dialog::FileDialog;
 mod chrome;
 mod conflicts;
 mod database_ui;
@@ -539,10 +541,7 @@ impl PhorgeApp {
             return false;
         };
         if od.doc.path.is_none() {
-            let Some(path) = rfd::FileDialog::new()
-                .set_file_name("untitled.php")
-                .save_file()
-            else {
+            let Some(path) = FileDialog::new().set_file_name("untitled.php").save_file() else {
                 return false;
             };
             od.doc.path = Some(path);
@@ -566,6 +565,7 @@ impl PhorgeApp {
                 self.settings.php.executable.clone(),
                 path.clone(),
                 self.interp(),
+                false,
             );
         }
         // Editing the config inside the IDE applies it immediately.
@@ -1787,7 +1787,7 @@ impl PhorgeApp {
                 self.active = self.docs.len() - 1;
             }
             "file.open" => {
-                let mut dlg = rfd::FileDialog::new()
+                let mut dlg = FileDialog::new()
                     .add_filter("PHP", &["php", "phtml", "inc"])
                     .add_filter("All", &["*"]);
                 if let Some(p) = &self.project {
@@ -1807,9 +1807,7 @@ impl PhorgeApp {
             }
             "file.save_as" => {
                 if let Some(od) = self.active_doc()
-                    && let Some(path) = rfd::FileDialog::new()
-                        .set_file_name(od.doc.title())
-                        .save_file()
+                    && let Some(path) = FileDialog::new().set_file_name(od.doc.title()).save_file()
                 {
                     od.doc.path = Some(path);
                     od.lsp_version = None;
@@ -1825,7 +1823,7 @@ impl PhorgeApp {
             }
             "file.close" => self.close_tab(self.active, false),
             "project.open" => {
-                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                if let Some(dir) = FileDialog::new().pick_folder() {
                     self.open_project(dir);
                 }
             }
@@ -2014,6 +2012,7 @@ impl PhorgeApp {
                         self.settings.php.executable.clone(),
                         path,
                         self.interp(),
+                        true,
                     );
                 }
             }
@@ -2647,7 +2646,7 @@ impl PhorgeApp {
                             None => {
                                 ui.weak("No project open.");
                                 if ui.button("Open folder…").clicked()
-                                    && let Some(dir) = rfd::FileDialog::new().pick_folder()
+                                    && let Some(dir) = FileDialog::new().pick_folder()
                                 {
                                     open = Some(dir);
                                 }

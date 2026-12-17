@@ -211,7 +211,7 @@ impl PhorgeApp {
                     });
                 });
             });
-        if open_folder && let Some(dir) = rfd::FileDialog::new().pick_folder() {
+        if open_folder && let Some(dir) = super::FileDialog::new().pick_folder() {
             self.open_project(dir);
         }
         if let Some(b) = checkout {

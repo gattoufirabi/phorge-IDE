@@ -125,7 +125,7 @@ impl PhorgeApp {
             }
             ExportFormat::Http => api_export::http_file(&base, &routes),
         };
-        let Some(path) = rfd::FileDialog::new()
+        let Some(path) = super::FileDialog::new()
             .set_title(fmt.label().trim_end_matches('…'))
             .set_directory(&root)
             .set_file_name(fmt.file_name(&name))

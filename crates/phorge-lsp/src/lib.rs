@@ -8,7 +8,7 @@
 mod transport;
 pub mod uri;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -123,7 +123,9 @@ enum Pending {
 pub struct LspClient {
     stdin: Arc<Mutex<ChildStdin>>,
     child: Child,
-    pending: Arc<Mutex<HashMap<i64, Pending>>>,
+    pending: Arc<Mutex<PendingMap>>,
+    /// Methods this server has refused or does not advertise; never sent again.
+    unsupported: Arc<Mutex<HashSet<&'static str>>>,
     /// Answers to `workspace/configuration`, by section (`python.pythonPath`…).
     settings: Arc<Mutex<Value>>,
 }
@@ -158,7 +160,8 @@ impl LspClient {
         let stdout = child.stdout.take().context("no stdout")?;
         let stderr = child.stderr.take().context("no stderr")?;
         let (tx, rx) = unbounded();
-        let pending: Arc<Mutex<HashMap<i64, Pending>>> = Arc::default();
+        let pending: Arc<Mutex<PendingMap>> = Arc::default();
+        let unsupported: Arc<Mutex<HashSet<&'static str>>> = Arc::default();
         let settings: Arc<Mutex<Value>> = Arc::new(Mutex::new(json!({})));
 
         {
@@ -176,17 +179,25 @@ impl LspClient {
                 })?;
         }
         {
-            let (tx, pending, stdin, settings) =
-                (tx.clone(), pending.clone(), stdin.clone(), settings.clone());
+            let (tx, pending, stdin, settings, unsupported) = (
+                tx.clone(),
+                pending.clone(),
+                stdin.clone(),
+                settings.clone(),
+                unsupported.clone(),
+            );
             thread::Builder::new()
                 .name("lsp-reader".into())
-                .spawn(move || reader_loop(stdout, &tx, &pending, &stdin, &settings))?;
+                .spawn(move || {
+                    reader_loop(stdout, &tx, &pending, &stdin, &settings, &unsupported);
+                })?;
         }
 
         let client = Self {
             stdin,
             child,
             pending,
+            unsupported,
             settings,
         };
         let root_uri = uri::from_path(root)?;
@@ -387,11 +398,14 @@ impl LspClient {
         )
     }
 
-    fn request(&self, kind: Pending, method: &str, params: Value) -> Result<i64> {
+    fn request(&self, kind: Pending, method: &'static str, params: Value) -> Result<i64> {
+        if lock(&self.unsupported).contains(method) {
+            anyhow::bail!("`{method}` is not available from this language server");
+        }
         // Ids are unique across every server, so responses can't be confused.
         static NEXT_ID: AtomicI64 = AtomicI64::new(1);
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        lock(&self.pending).insert(id, kind);
+        lock(&self.pending).insert(id, (kind, method));
         self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))?;
         Ok(id)
     }
@@ -515,12 +529,20 @@ fn config_section(all: &Value, section: Option<&str>) -> Value {
         .unwrap_or(Value::Null)
 }
 
+type PendingMap = HashMap<i64, (Pending, &'static str)>;
+
+/// Requests Phorge can live without; turned off for good when refused.
+fn optional_feature(method: &str) -> bool {
+    !matches!(method, "initialize" | "shutdown")
+}
+
 fn reader_loop(
     stdout: std::process::ChildStdout,
     tx: &Sender<LspEvent>,
-    pending: &Mutex<HashMap<i64, Pending>>,
+    pending: &Mutex<PendingMap>,
     stdin: &Mutex<ChildStdin>,
     settings: &Mutex<Value>,
+    unsupported: &Mutex<HashSet<&'static str>>,
 ) {
     let mut reader = std::io::BufReader::new(stdout);
     loop {
@@ -572,11 +594,25 @@ fn reader_loop(
             (None, Some(method)) => handle_notification(&method, &msg["params"], tx),
             (Some(id), None) => {
                 let Some(id) = id.as_i64() else { continue };
-                let Some(kind) = lock(pending).remove(&id) else {
+                let Some((kind, method)) = lock(pending).remove(&id) else {
                     continue;
                 };
                 if let Some(err) = msg.get("error") {
-                    let _ = tx.send(LspEvent::Log(format!("request {id} failed: {err}")));
+                    // "Method not found" / "request failed" (e.g. a feature
+                    // that needs a paid licence): stop asking for it.
+                    let code = err["code"].as_i64();
+                    let licence = code == Some(-32803)
+                        && err["message"].as_str().is_some_and(|m| m.contains("icen"));
+                    if (code == Some(-32601) || licence) && optional_feature(method) {
+                        if lock(unsupported).insert(method) {
+                            let why = err["message"].as_str().unwrap_or("unsupported");
+                            let _ = tx.send(LspEvent::Log(format!(
+                                "{method} is not available from this server ({why}); turned off"
+                            )));
+                        }
+                    } else {
+                        let _ = tx.send(LspEvent::Log(format!("request {id} failed: {err}")));
+                    }
                     // A server that cannot initialise is not usable.
                     if matches!(kind, Pending::Initialize) {
                         let why = err["message"]
@@ -585,6 +621,17 @@ fn reader_loop(
                             .to_owned();
                         let _ = tx.send(LspEvent::Exited(why));
                         continue;
+                    }
+                }
+                if matches!(kind, Pending::Initialize) {
+                    let caps = &msg["result"]["capabilities"];
+                    for (method, cap) in [
+                        ("textDocument/inlayHint", "inlayHintProvider"),
+                        ("textDocument/signatureHelp", "signatureHelpProvider"),
+                    ] {
+                        if caps[cap].is_null() || caps[cap] == false {
+                            lock(unsupported).insert(method);
+                        }
                     }
                 }
                 // On error `result` is null, which still yields an (empty) answer.

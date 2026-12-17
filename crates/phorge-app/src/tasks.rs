@@ -257,7 +257,15 @@ pub fn run_php(tx: Sender<TaskEvent>, run: PhpRun) {
     });
 }
 
-pub fn lint(tx: Sender<TaskEvent>, php: String, path: PathBuf, interp: crate::interpreter::Interp) {
+/// Runs `php -l`. `announce` reports a clean result too (explicit lint);
+/// lint-on-save stays quiet unless something is wrong.
+pub fn lint(
+    tx: Sender<TaskEvent>,
+    php: String,
+    path: PathBuf,
+    interp: crate::interpreter::Interp,
+    announce: bool,
+) {
     thread::spawn(move || {
         let args = [
             "-l".to_owned(),
@@ -279,7 +287,7 @@ pub fn lint(tx: Sender<TaskEvent>, php: String, path: PathBuf, interp: crate::in
             String::from_utf8_lossy(&out.stderr)
         );
         let problems = parse_lint(&text, &path);
-        let ok_message = out.status.success().then(|| text.trim().to_owned());
+        let ok_message = (announce && out.status.success()).then(|| text.trim().to_owned());
         let _ = tx.send(TaskEvent::Lint {
             path,
             problems,

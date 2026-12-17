@@ -272,7 +272,7 @@ impl PhorgeApp {
                 return self.notify(format!("PHP language level: {shown}"));
             }
             ToolPick::Browse(tool) => {
-                let Some(p) = rfd::FileDialog::new()
+                let Some(p) = super::FileDialog::new()
                     .set_title(format!("{} executable", tool.name()))
                     .pick_file()
                 else {
