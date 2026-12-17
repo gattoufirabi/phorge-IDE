@@ -13,6 +13,8 @@ pub enum TaskEvent {
     Installer(crate::app::InstallerEvent),
     /// Docker engine state, or the result of a container/image action.
     Docker(crate::app::DockerEvent),
+    /// Result of an SSH deployment action.
+    Deploy(crate::app::DeployEvent),
     /// Installed toolchains, and the versions of the configured ones.
     Toolchains {
         found: Vec<crate::toolchains::Toolchain>,

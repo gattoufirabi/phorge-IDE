@@ -8,6 +8,7 @@ mod api_export;
 mod app;
 mod commands;
 mod database;
+mod deploy;
 mod diff;
 mod docker;
 mod editor;

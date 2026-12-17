@@ -14,10 +14,10 @@ pub use plugins::{
     glob_match, load_plugins,
 };
 pub use settings::{
-    DatabaseSettings, DbConnection, DebugSettings, EditorSettings, InterpreterSettings,
-    LanguageServer, LspSettings, PanelSide, PathMapping, PhpSettings, PluginSettings,
-    ProjectSettings, RunConfiguration, RunSettings, Settings, TerminalSettings, ToolchainSettings,
-    UiSettings,
+    DatabaseSettings, DbConnection, DebugSettings, DeployServer, DeploySettings, EditorSettings,
+    InterpreterSettings, LanguageServer, LspSettings, PanelSide, PathMapping, PhpSettings,
+    PluginSettings, ProjectSettings, RunConfiguration, RunSettings, Settings, TerminalSettings,
+    ToolchainSettings, UiSettings,
 };
 pub use store::{ConfigError, ConfigStore, load_theme_file};
 pub use templates::{Template, builtin_templates, extend_templates, load_templates};

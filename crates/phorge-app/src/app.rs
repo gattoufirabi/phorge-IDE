@@ -35,6 +35,7 @@ mod chrome;
 mod conflicts;
 mod database_ui;
 mod debug;
+mod deploy_ui;
 mod docker_ui;
 mod framework_ui;
 mod installer_ui;
@@ -49,6 +50,7 @@ mod toolchain_ui;
 mod ui_screens;
 #[cfg(test)]
 mod ui_tour;
+pub use deploy_ui::DeployEvent;
 pub use docker_ui::DockerEvent;
 pub use installer_ui::InstallerEvent;
 mod wasm_plugins;
@@ -576,6 +578,9 @@ impl PhorgeApp {
         if path == self.store.settings_path() {
             self.last_config_poll = 0.0;
             self.poll_config(ctx);
+        }
+        if hooks {
+            self.upload_on_save(&path);
         }
         if self.git.loaded {
             self.git_action(GitAction::Refresh);
@@ -1756,7 +1761,7 @@ impl PhorgeApp {
         if id.starts_with("plugin.") {
             return self.run_plugin(ctx, id);
         }
-        if self.docker_command(id) {
+        if self.docker_command(id) || self.deploy_command(ctx, id) {
             return;
         }
         match id {
@@ -2110,6 +2115,7 @@ impl PhorgeApp {
                 }
                 TaskEvent::Installer(ev) => self.on_installer(ev),
                 TaskEvent::Docker(ev) => self.on_docker(ev),
+                TaskEvent::Deploy(ev) => self.on_deploy(ev),
                 TaskEvent::Toolchains { found, current } => {
                     self.on_toolchains(found, current);
                     // The PHP server may have started before the version was known.
@@ -2418,6 +2424,19 @@ impl PhorgeApp {
                     Item("composer.install"),
                     Item("composer.update"),
                     Item("composer.dump_autoload"),
+                ],
+            ),
+            Sub(
+                "Deployment",
+                &[
+                    Item("deploy.upload_file"),
+                    Item("deploy.download_file"),
+                    Item("deploy.compare_file"),
+                    Sep,
+                    Item("deploy.upload_project"),
+                    Item("deploy.ssh"),
+                    Sep,
+                    Item("deploy.settings"),
                 ],
             ),
             Sep,
@@ -3308,6 +3327,7 @@ impl eframe::App for PhorgeApp {
                 &mut self.settings,
                 &self.themes,
                 &self.config_errors,
+                self.project.as_ref().map(|p| p.root.as_path()),
             );
             self.settings_open = open;
             match action {

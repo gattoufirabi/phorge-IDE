@@ -20,6 +20,8 @@ pub struct Settings {
     /// Python and Go executables (PHP's is `php.executable`).
     pub toolchains: ToolchainSettings,
     pub interpreter: InterpreterSettings,
+    /// Servers to upload the project to over SSH.
+    pub deploy: DeploySettings,
     pub plugins: PluginSettings,
     /// Overrides of the default key bindings: command id -> shortcut,
     /// e.g. `"palette.open" = "Ctrl+Shift+A"`. An empty string unbinds.
@@ -41,6 +43,7 @@ impl Default for Settings {
             database: DatabaseSettings::default(),
             toolchains: ToolchainSettings::default(),
             interpreter: InterpreterSettings::default(),
+            deploy: DeploySettings::default(),
             plugins: PluginSettings::default(),
             keymap: BTreeMap::new(),
         }
@@ -205,6 +208,51 @@ impl Default for InterpreterSettings {
             host: String::new(),
             remote_root: "/var/www/html".into(),
             php: "php".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DeploySettings {
+    pub servers: Vec<DeployServer>,
+}
+
+/// A remote copy of a project, reached with `ssh` / `scp` (key-based login).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DeployServer {
+    pub name: String,
+    /// The local project folder it mirrors; empty: any project.
+    pub project: String,
+    /// `user@host` or a `~/.ssh/config` alias.
+    pub host: String,
+    /// 0: the SSH default (22).
+    pub port: u16,
+    /// Folder on the server that matches the project root.
+    pub remote_path: String,
+    /// Paths (relative, `/`-separated) never uploaded.
+    pub excludes: Vec<String>,
+    /// Upload each file when it is saved.
+    pub upload_on_save: bool,
+}
+
+impl Default for DeployServer {
+    fn default() -> Self {
+        Self {
+            name: "New server".into(),
+            project: String::new(),
+            host: String::new(),
+            port: 0,
+            remote_path: "/var/www/html".into(),
+            excludes: vec![
+                ".git".into(),
+                "node_modules".into(),
+                "vendor".into(),
+                ".env".into(),
+                ".phorge".into(),
+            ],
+            upload_on_save: false,
         }
     }
 }

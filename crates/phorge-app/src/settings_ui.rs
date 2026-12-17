@@ -17,6 +17,7 @@ pub fn show(
     s: &mut Settings,
     themes: &[Theme],
     errors: &[String],
+    project_root: Option<&std::path::Path>,
 ) -> SettingsAction {
     let before = s.clone();
     let mut action = SettingsAction::None;
@@ -235,6 +236,62 @@ pub fn show(
                         ui.add(egui::DragValue::new(&mut s.database.row_limit).range(1..=100_000));
                     });
                     ui.weak("Queries run through PHP's PDO. A Laravel or Symfony .env connection is added automatically.");
+                });
+                section(ui, "Deployment (SSH)", |ui| {
+                    let mut remove = None;
+                    for (i, d) in s.deploy.servers.iter_mut().enumerate() {
+                        egui::Frame::group(ui.style()).show(ui, |ui| {
+                            egui::Grid::new(("deploy", i)).num_columns(2).show(ui, |ui| {
+                                ui.label("Name");
+                                ui.horizontal(|ui| {
+                                    ui.text_edit_singleline(&mut d.name);
+                                    if ui.small_button("✖").on_hover_text("Remove").clicked() {
+                                        remove = Some(i);
+                                    }
+                                });
+                                ui.end_row();
+                                ui.label("Host / port");
+                                ui.horizontal(|ui| {
+                                    ui.add(egui::TextEdit::singleline(&mut d.host).hint_text("user@host or ssh alias").desired_width(180.0));
+                                    ui.add(egui::DragValue::new(&mut d.port).range(0..=65535)).on_hover_text("0: default (22)");
+                                });
+                                ui.end_row();
+                                ui.label("Remote folder");
+                                ui.text_edit_singleline(&mut d.remote_path);
+                                ui.end_row();
+                                ui.label("Project");
+                                ui.horizontal(|ui| {
+                                    ui.add(egui::TextEdit::singleline(&mut d.project).hint_text("any project").desired_width(220.0));
+                                    if let Some(root) = project_root
+                                        && ui.small_button("This project").clicked()
+                                    {
+                                        d.project = root.display().to_string();
+                                    }
+                                });
+                                ui.end_row();
+                                ui.label("Excluded");
+                                let mut ex = d.excludes.join(", ");
+                                if ui.add(egui::TextEdit::singleline(&mut ex).desired_width(260.0)).changed() {
+                                    d.excludes = ex.split(',').map(|e| e.trim().to_owned()).filter(|e| !e.is_empty()).collect();
+                                }
+                                ui.end_row();
+                                ui.label("");
+                                ui.checkbox(&mut d.upload_on_save, "Upload files when saved");
+                                ui.end_row();
+                            });
+                        });
+                    }
+                    if let Some(i) = remove {
+                        s.deploy.servers.remove(i);
+                    }
+                    if ui.small_button("+ Add server").clicked() {
+                        let mut d = phorge_config::DeployServer::default();
+                        if let Some(root) = project_root {
+                            d.project = root.display().to_string();
+                        }
+                        s.deploy.servers.push(d);
+                    }
+                    ui.weak("Uses ssh, scp and tar with key-based login. The project's own server is used first, then one for any project. Tools > Deployment has the actions.");
                 });
                 section(ui, "Run configurations", |ui| {
                     let mut remove = None;
