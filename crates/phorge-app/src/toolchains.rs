@@ -178,6 +178,31 @@ fn candidates(tool: Tool) -> Vec<PathBuf> {
             }
         }
         Tool::Python => {
+            // uv and pyenv keep one folder per version.
+            let uv = if cfg!(windows) {
+                std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("uv").join("python"))
+            } else {
+                Some(home.join(".local").join("share").join("uv").join("python"))
+            };
+            for d in uv.iter().flat_map(|u| dirs_starting(u, "cpython-")) {
+                c.push(if cfg!(windows) {
+                    d.join("python.exe")
+                } else {
+                    d.join("bin").join("python3")
+                });
+            }
+            let pyenv = if cfg!(windows) {
+                home.join(".pyenv").join("pyenv-win").join("versions")
+            } else {
+                home.join(".pyenv").join("versions")
+            };
+            for d in dirs_starting(&pyenv, "3") {
+                c.push(if cfg!(windows) {
+                    d.join("python.exe")
+                } else {
+                    d.join("bin").join("python3")
+                });
+            }
             if cfg!(windows) {
                 // The launcher lists every registered Python.
                 if let Some(out) = run("py", &["-0p"]) {

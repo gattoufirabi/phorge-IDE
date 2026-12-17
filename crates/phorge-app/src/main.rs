@@ -14,6 +14,7 @@ mod find_bar;
 mod framework;
 mod git;
 mod icons;
+mod installers;
 mod interpreter;
 mod js;
 mod palette;

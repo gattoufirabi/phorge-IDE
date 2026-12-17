@@ -115,6 +115,11 @@ impl Terminal {
         let _ = w.flush();
     }
 
+    /// Types a command line and presses Enter.
+    pub fn run_line(&mut self, line: &str) {
+        self.send(format!("{line}\r").as_bytes());
+    }
+
     pub fn id() -> Id {
         Id::new("terminal")
     }

@@ -69,6 +69,7 @@ commands! {
     "view.git" => "View: Git",
     "view.tests" => "View: Tests",
     "plugins.manage" => "Plugins: Manage Plugins (install themes, React, Next.js…)",
+    "toolchains.manage" => "Settings: Languages & Drivers (install PHP, Python, Go, Node versions and drivers)",
     "plugins.open_folder" => "Plugins: Open Plugins Folder",
     "plugins.reload" => "Plugins: Reload",
     "view.database" => "View: Database",

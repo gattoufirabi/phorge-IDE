@@ -34,6 +34,7 @@ mod conflicts;
 mod database_ui;
 mod debug;
 mod framework_ui;
+mod installer_ui;
 mod intel;
 mod lsp_actions;
 mod plugin_manager;
@@ -41,6 +42,7 @@ mod plugins;
 mod runconfig;
 mod templates;
 mod toolchain_ui;
+pub use installer_ui::InstallerEvent;
 mod wasm_plugins;
 pub use plugins::PluginDone;
 mod refactor;
@@ -171,6 +173,9 @@ pub struct PhorgeApp {
     plugins: Vec<phorge_config::Plugin>,
     plugin_mgr: plugin_manager::PluginManager,
     toolchains: toolchain_ui::ToolchainState,
+    installer: installer_ui::InstallerState,
+    /// A command to type into the terminal once it is up.
+    pending_terminal: Option<(String, PathBuf)>,
     /// Whether the bottom panel was shown last frame, and how many times it
     /// has been opened (its panel id).
     bottom_open: bool,
@@ -270,6 +275,8 @@ impl PhorgeApp {
             plugins: Vec::new(),
             plugin_mgr: plugin_manager::PluginManager::default(),
             toolchains: toolchain_ui::ToolchainState::default(),
+            installer: installer_ui::InstallerState::default(),
+            pending_terminal: None,
             bottom_open: false,
             bottom_gen: 0,
             nav: Vec::new(),
@@ -1420,6 +1427,20 @@ impl PhorgeApp {
         );
     }
 
+    /// Runs a command in the integrated terminal (it can prompt there:
+    /// UAC, sudo, licences), changing to `cwd` first.
+    pub(super) fn run_in_terminal(&mut self, line: String, cwd: PathBuf) {
+        let shell = crate::terminal::default_shell(&self.settings.terminal.shell).to_lowercase();
+        let cd = if shell.contains("cmd") {
+            format!("cd /d \"{}\" & ", cwd.display())
+        } else {
+            format!("cd \"{}\"; ", cwd.display())
+        };
+        self.pending_terminal = Some((format!("{cd}{line}"), cwd));
+        self.settings.ui.show_bottom_panel = true;
+        self.bottom_tab = BottomTab::Terminal;
+    }
+
     fn terminal_tab(&mut self, ui: &mut egui::Ui) {
         if self.terminal.as_ref().is_some_and(Terminal::has_exited) {
             ui.horizontal(|ui| {
@@ -1449,6 +1470,9 @@ impl PhorgeApp {
             }
         }
         if let Some(t) = &mut self.terminal {
+            if let Some((line, _)) = self.pending_terminal.take() {
+                t.run_line(&line);
+            }
             let (fg, bg) = (
                 theme::c32(self.theme.ui.text),
                 theme::c32(self.theme.ui.editor_background),
@@ -1659,6 +1683,14 @@ impl PhorgeApp {
                 let dir = self.store.plugins_dir();
                 let _ = std::fs::create_dir_all(&dir);
                 open_in_file_manager(&dir);
+            }
+            "toolchains.manage" => {
+                let tool = self
+                    .docs
+                    .get(self.active)
+                    .and_then(|d| d.syntax())
+                    .and_then(|s| crate::toolchains::Tool::for_lang(s.lang()));
+                self.open_installer(tool, false);
             }
             "plugins.manage" => {
                 self.plugin_mgr.open = true;
@@ -1968,6 +2000,7 @@ impl PhorgeApp {
                     }
                     self.git.apply(r);
                 }
+                TaskEvent::Installer(ev) => self.on_installer(ev),
                 TaskEvent::Toolchains { found, current } => {
                     self.on_toolchains(found, current);
                     // The PHP server may have started before the version was known.
@@ -2290,6 +2323,7 @@ impl PhorgeApp {
         let settings = [
             Item("settings.open"),
             Item("plugins.manage"),
+            Item("toolchains.manage"),
             Sep,
             Item("settings.edit_file"),
             Item("settings.open_themes"),
@@ -3081,6 +3115,7 @@ impl eframe::App for PhorgeApp {
         }
         self.close_dialog(ctx);
         self.plugin_manager(ctx);
+        self.installer_window(ctx);
         self.rename_dialog(ctx);
         self.replace_files_dialog(ctx);
         self.sync_lsp();

@@ -16,6 +16,7 @@ Every part of the interface is configurable: themes, layout, fonts, behaviour an
 | Static analysis | PHPStan or Psalm (detected in `vendor/bin`) on save or on demand (Ctrl+Alt+Shift+A); findings appear inline and in Problems |
 | Frameworks | Laravel and Symfony: Ctrl+Click on strings opens views, Twig templates, config keys, translations, `.env` entries, route names and controller actions. Framework panel (Alt+6): routes, Eloquent models with relations, Symfony services, and `artisan` / `bin/console` commands. WordPress: every hook's registrations and call sites, Ctrl+Click a hook to list its usages |
 | Database | Database panel (Alt+3): schema browser, SQL console with history, results grid, CSV copy. SQLite, MySQL/MariaDB and PostgreSQL through PHP's PDO; the project's `.env` connection is picked up automatically. Ctrl+Enter runs the statement at the caret in `.sql` files |
+| Languages & Drivers | Settings > Languages & Drivers (or the status-bar version menu): install other PHP, Python, Go and Node versions with the package managers found here (uv, nvm, fnm, Volta, pyenv, `go install golang.org/dl`, winget, Scoop, Homebrew, apt, dnf, pacman); supported versions come from endoflife.date. Installs run in the terminal, so prompts (UAC, sudo, licences) work. Drivers: PHP extensions toggled in php.ini (or installed with apt / dnf / pacman / PECL), and database drivers and common packages for Node (npm / yarn / pnpm / bun), Python (pip, project `.venv` first) and Go (`go get`) |
 | API export | Framework panel > Routes (Laravel, Symfony) or Pages & API (Next.js) > **Export ▾**: Postman collection (v2.1, one folder per resource, `{{baseUrl}}` from `APP_URL`), OpenAPI 3 in YAML or JSON (tags, path parameters, JSON bodies), or a `.http` file for the HTTP client. Only `/api` routes by default, all routes when there are none |
 | On-demand language servers | A language server starts when you open a file it handles (PHP, TS/JS, Go, Python) and stops two minutes after its last such file is closed |
 | Language versions | The status bar shows the PHP, Python, Go or Node version of the current file (nvm, fnm, Volta and Scoop Node installs are found too; npm scripts and plugins use the chosen Node); click it to switch between the installed versions Phorge finds (PATH, Scoop, WinGet, Laragon, XAMPP, WAMP, Herd, Homebrew, `py -0`, `~/sdk/go*`), browse for another, or set PHP's language level. Runs, tests, lint, plugins and the language servers (Intelephense, Pyright, gopls) follow the choice |
@@ -285,3 +286,15 @@ Natural next steps:
 3. Profiler (Xdebug snapshots) and a flame graph
 4. Remote development: edit files on the server, not just run there
 5. Plugin API: editor decorations and completion providers for WebAssembly plugins
+
+## Building releases
+
+```powershell
+./scripts/build-windows.ps1            # dist/phorge-<version>-windows-x64.zip (+ setup.exe with Inno Setup)
+```
+
+```bash
+scripts/build-linux.sh --install-deps  # dist/phorge-<version>-linux-x86_64.tar.gz, .deb, AppImage (with appimagetool)
+```
+
+Both build `cargo build --release --locked` for the current machine (`-Target` / `--target` to cross-compile) and write a `.sha256` next to each archive. Phorge is a single binary (plugins, themes and assets are embedded). The Linux tarball has `install.sh` (`PREFIX=~/.local` by default) and `uninstall.sh`.

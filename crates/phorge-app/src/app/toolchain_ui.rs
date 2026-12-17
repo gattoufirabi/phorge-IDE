@@ -25,6 +25,8 @@ pub(super) enum ToolPick {
     Use(Tool, String),
     Browse(Tool),
     Detect,
+    /// Open "Languages & Drivers" (true: on the drivers tab).
+    Install(Tool, bool),
     /// PHP language level ("" = the interpreter's version).
     Level(String),
 }
@@ -52,6 +54,18 @@ impl PhorgeApp {
             dir.display(),
             std::env::var("PATH").unwrap_or_default()
         ))
+    }
+
+    pub(super) fn toolchains_list(&self, tool: Tool) -> Vec<Toolchain> {
+        self.toolchains
+            .found
+            .get(&tool)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub(super) fn toolchains_version(&self, tool: Tool) -> Option<String> {
+        self.toolchains.versions.get(&tool).cloned()
     }
 
     /// Finds installed versions (and the configured ones') in the background.
@@ -182,6 +196,23 @@ impl PhorgeApp {
             *pick = Some(ToolPick::Detect);
             ui.close();
         }
+        ui.separator();
+        if ui
+            .button(format!("Install another {} version…", tool.name()))
+            .clicked()
+        {
+            *pick = Some(ToolPick::Install(tool, false));
+            ui.close();
+        }
+        let drivers = if tool == Tool::Php {
+            "Extensions & database drivers…"
+        } else {
+            "Drivers & packages…"
+        };
+        if ui.button(drivers).clicked() {
+            *pick = Some(ToolPick::Install(tool, true));
+            ui.close();
+        }
         if tool == Tool::Php {
             ui.separator();
             let level = self.settings.php.language_level.trim().to_owned();
@@ -219,6 +250,7 @@ impl PhorgeApp {
     pub(super) fn apply_tool_pick(&mut self, ctx: &egui::Context, pick: ToolPick) {
         let (tool, exe) = match pick {
             ToolPick::Detect => return self.detect_toolchains(),
+            ToolPick::Install(tool, drivers) => return self.open_installer(Some(tool), drivers),
             ToolPick::Level(l) => {
                 self.settings.php.language_level = l;
                 self.settings_changed(ctx);
