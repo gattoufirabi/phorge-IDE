@@ -521,9 +521,16 @@ struct Ctx<'a> {
     base: Option<&'a Path>,
     clicked: Option<Clicked>,
     size: f32,
+    /// Numbers grids and scroll areas so equal-looking blocks get their own ids.
+    next_id: usize,
 }
 
 impl Ctx<'_> {
+    fn take_id(&mut self) -> usize {
+        self.next_id += 1;
+        self.next_id
+    }
+
     fn code_bg(&self) -> Color32 {
         let t = c32(self.theme.ui.text);
         Color32::from_rgba_unmultiplied(t.r(), t.g(), t.b(), 18)
@@ -647,7 +654,7 @@ impl Ctx<'_> {
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             egui::ScrollArea::horizontal()
-                                .id_salt(("md-code", code.len(), lang))
+                                .id_salt(("md-code", self.take_id()))
                                 .show(ui, |ui| {
                                     ui.add(egui::Label::new(job).extend());
                                 });
@@ -694,7 +701,7 @@ impl Ctx<'_> {
                     ui.add_space(6.0);
                 }
                 Block::Table(rows) => {
-                    egui::Grid::new(("md-table", rows.len(), rows.first().map(Vec::len)))
+                    egui::Grid::new(("md-table", self.take_id()))
                         .striped(true)
                         .spacing([16.0, 4.0])
                         .show(ui, |ui| {
@@ -742,6 +749,7 @@ pub fn show(
         theme,
         base,
         clicked: None,
+        next_id: 0,
         size: 14.0,
     };
     egui::ScrollArea::vertical()

@@ -1,6 +1,6 @@
 name = "Go Web Frameworks"
 description = "Detects Gin, Echo, Fiber, Chi, Gorilla Mux, Beego and Buffalo, with live reload (Air), Swagger docs (swag), framework commands and handler / router / middleware snippets."
-version = "1.2.0"
+version = "1.2.1"
 author = "Phorge"
 license = "MIT"
 templates = ["templates.toml"]
@@ -14,7 +14,7 @@ detect = { go = ["github.com/gin-gonic/gin"] }
 # r.GET("/users/:id", handlers.Show); api := r.Group("/api") prefixes routes on api.
 [[frameworks.routes]]
 files = "*.go"
-pattern = '(\w+)\.(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD|Any)\(\s*"([^"]*)"\s*,\s*([\w.]+)'
+pattern = '(\w+)\.(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD|Any)\(\s*"([^"]*)"\s*,\s*([\w.()]+(?:\s*,\s*[\w.()]+)*)'
 receiver = 1
 method = 2
 path = 3
@@ -29,7 +29,7 @@ detect = { go = ["github.com/labstack/echo/v4", "github.com/labstack/echo"] }
 # r.GET("/users/:id", handlers.Show); api := r.Group("/api") prefixes routes on api.
 [[frameworks.routes]]
 files = "*.go"
-pattern = '(\w+)\.(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD|Any)\(\s*"([^"]*)"\s*,\s*([\w.]+)'
+pattern = '(\w+)\.(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD|Any)\(\s*"([^"]*)"\s*,\s*([\w.()]+(?:\s*,\s*[\w.()]+)*)'
 receiver = 1
 method = 2
 path = 3
@@ -44,7 +44,7 @@ detect = { go = ["github.com/gofiber/fiber/v3", "github.com/gofiber/fiber/v2", "
 # app.Get("/users/:id", handlers.Show)
 [[frameworks.routes]]
 files = "*.go"
-pattern = '(\w+)\.(Get|Post|Put|Patch|Delete|Options|Head|All)\(\s*"([^"]*)"\s*,\s*([\w.]+)'
+pattern = '(\w+)\.(Get|Post|Put|Patch|Delete|Options|Head|All)\(\s*"([^"]*)"\s*,\s*([\w.()]+(?:\s*,\s*[\w.()]+)*)'
 receiver = 1
 method = 2
 path = 3
@@ -59,7 +59,7 @@ detect = { go = ["github.com/go-chi/chi/v5", "github.com/go-chi/chi"] }
 # app.Get("/users/:id", handlers.Show)
 [[frameworks.routes]]
 files = "*.go"
-pattern = '(\w+)\.(Get|Post|Put|Patch|Delete|Options|Head|All)\(\s*"([^"]*)"\s*,\s*([\w.]+)'
+pattern = '(\w+)\.(Get|Post|Put|Patch|Delete|Options|Head|All)\(\s*"([^"]*)"\s*,\s*([\w.()]+(?:\s*,\s*[\w.()]+)*)'
 receiver = 1
 method = 2
 path = 3
@@ -102,7 +102,7 @@ detect = { files = ["config/buffalo-app.toml"], go = ["github.com/gobuffalo/buff
 # r.GET("/users/:id", handlers.Show); api := r.Group("/api") prefixes routes on api.
 [[frameworks.routes]]
 files = "*.go"
-pattern = '(\w+)\.(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD|Any)\(\s*"([^"]*)"\s*,\s*([\w.]+)'
+pattern = '(\w+)\.(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD|Any)\(\s*"([^"]*)"\s*,\s*([\w.()]+(?:\s*,\s*[\w.()]+)*)'
 receiver = 1
 method = 2
 path = 3

@@ -69,6 +69,21 @@ fn group<'t>(c: &Captures<'t>, i: usize) -> &'t str {
     c.get(i).map_or("", |m| m.as_str())
 }
 
+/// The handler from a captured argument list: middlewares come first, so
+/// `Auth, h.Show` gives `h.Show`; an inline `func(...)` is named so.
+fn handler_of(args: &str) -> String {
+    let mut last = args.rsplit(',').next().unwrap_or("").trim();
+    // The call's own closing parenthesis may be caught too.
+    while last.ends_with(')') && last.matches(')').count() > last.matches('(').count() {
+        last = &last[..last.len() - 1];
+    }
+    if last == "func" || last.starts_with("func(") {
+        "(inline func)".to_owned()
+    } else {
+        last.to_owned()
+    }
+}
+
 /// Routes matched by `src` in `text`; `file` is where the text came from.
 pub fn extract(text: &str, src: &RouteSource, re: &Regex, file: Option<&Path>) -> Vec<PluginRoute> {
     let mut out = Vec::new();
@@ -105,10 +120,7 @@ pub fn extract(text: &str, src: &RouteSource, re: &Regex, file: Option<&Path>) -
             method,
             path: normalize_params(&join(&join(&src.prefix, &group_prefix), raw_path)),
             name: group(&c, src.name).trim().to_owned(),
-            handler: match group(&c, src.handler).trim() {
-                "func" => "(inline func)".to_owned(),
-                h => h.to_owned(),
-            },
+            handler: handler_of(group(&c, src.handler)),
             file: file.map(Path::to_path_buf),
             line: text[..start].matches('\n').count() + 1,
         });
@@ -373,7 +385,7 @@ handler = 3"#,
         let samples: &[(&str, &str, &[&str])] = &[
             (
                 "Gin",
-                "r.GET(\"/users/:id\", h.Show)\nr.POST(\"/users\", h.Create)",
+                "r.GET(\"/users/:id\", h.Show)\nr.POST(\"/users\", mw.Auth(), middleware.Validate, h.Create)",
                 &["GET /users/{id} h.Show @1", "POST /users h.Create @2"],
             ),
             (
