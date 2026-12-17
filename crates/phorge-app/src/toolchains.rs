@@ -381,15 +381,22 @@ mod tests {
 
     #[test]
     fn scan_dir_belongs_only_to_its_own_php() {
-        let scoop = Path::new("C:/scoop/apps/php83/current");
-        let scan = std::ffi::OsString::from("C:/scoop/apps/php83/current/cli/conf.d");
+        // Native paths: the scan list is split with the OS separator.
+        let base = std::env::temp_dir().join("phorge-scan");
+        let scoop = base
+            .join("scoop")
+            .join("apps")
+            .join("php83")
+            .join("current");
+        let scan = std::env::join_paths([scoop.join("cli").join("conf.d")]).unwrap();
         assert!(!scan_dir_is_foreign(&scan, &scoop.join("php.exe")));
-        assert!(scan_dir_is_foreign(&scan, Path::new("C:/php84/php.exe")));
-        assert!(!scan_dir_is_foreign(&scan, Path::new("php")));
-        assert!(!scan_dir_is_foreign(
+        assert!(scan_dir_is_foreign(
             &scan,
-            Path::new("C:/scoop/shims/php.exe")
+            &base.join("php84").join("php.exe")
         ));
+        assert!(!scan_dir_is_foreign(&scan, Path::new("php")));
+        let shim = base.join("scoop").join("shims").join("php.exe");
+        assert!(!scan_dir_is_foreign(&scan, &shim));
     }
 
     #[test]
