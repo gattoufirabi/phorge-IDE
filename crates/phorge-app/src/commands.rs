@@ -97,6 +97,7 @@ commands! {
     "interpreter.check" => "PHP: Check Interpreter",
     "db.execute" => "Database: Run Statement at Caret",
     "view.framework" => "View: Framework (Routes, Console)",
+    "markdown.preview" => "Markdown: Toggle Preview (editor / split / preview)",
     "view.composer" => "View: Composer",
     "test.run_all" => "Tests: Run All",
     "test.run_with_coverage" => "Tests: Run All with Coverage",

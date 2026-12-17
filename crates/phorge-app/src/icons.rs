@@ -341,11 +341,13 @@ pub fn file(p: &Painter, r: Rect, name: &str) {
         "html" | "htm" | "xml" => glyph(p, r, rgb(0xe4, 0x6b, 0x3a), "<>", 10.5),
         "sql" | "sqlite" | "db" => database(p, r),
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "ico" | "svg" | "bmp" => image(p, r),
-        "yml" | "yaml" | "neon" | "toml" | "ini" | "conf" | "dist" => {
+        "yml" | "yaml" | "neon" | "ini" | "conf" | "dist" | "properties" | "cfg" => {
             glyph(p, r, rgb(0xa6, 0x8a, 0xd8), "≡", 13.0)
         }
         "md" | "markdown" => badge(p, r, rgb(0x6f, 0x73, 0x7a), white, "M"),
-        "sh" | "bash" | "ps1" | "bat" | "cmd" => glyph(p, r, rgb(0x8c, 0xbf, 0x6a), ">_", 9.5),
+        "ps1" | "psm1" | "psd1" => badge(p, r, rgb(0x01, 0x24, 0x56), white, "PS"),
+        "toml" => badge(p, r, rgb(0x9c, 0x41, 0x21), white, "T"),
+        "sh" | "bash" | "zsh" | "bat" | "cmd" => glyph(p, r, rgb(0x8c, 0xbf, 0x6a), ">_", 9.5),
         "txt" | "log" => paper(p, r, rgb(0x9a, 0x9d, 0xa3), true),
         _ => paper(p, r, rgb(0x8c, 0x90, 0x96), false),
     }

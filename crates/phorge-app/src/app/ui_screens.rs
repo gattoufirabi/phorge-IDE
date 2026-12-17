@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use egui::epaint::{ClippedPrimitive, Primitive};
 use egui::{Color32, Context, Event, Pos2, RawInput, Rect, TextureId, vec2};
 
-use super::PhorgeApp;
+use super::{MdView, PhorgeApp};
 
 const W: usize = 1280;
 const H: usize = 800;
@@ -784,6 +784,46 @@ fn ui_screens() {
         "the route links to its line",
     );
     ui.shot("30-rust-axum");
+
+    // ---- Config, scripts and Markdown out of the box ----
+    ui.app.settings.ui.show_bottom_panel = false;
+    std::fs::write(
+        rs.join("README.md"),
+        "# Rust demo\n\nA **small** Axum service. Run it with `cargo run`.\n\n## Endpoints\n\n| Method | Path |\n|---|---|\n| GET | `/` |\n\n- [x] routes\n- [ ] docs\n\n> Built with Phorge.\n\n```bash\ncargo run --release\n```\n",
+    )
+    .unwrap();
+    std::fs::write(
+        rs.join("deploy.sh"),
+        "#!/usr/bin/env bash\nset -euo pipefail\nTARGET=${1:-prod}\n\nbuild() {\n  cargo build --release\n}\n\nfunction deploy {\n  echo \"Deploying to $TARGET\"\n}\n\nbuild && deploy\n",
+    )
+    .unwrap();
+    ui.app.open_file(&rs.join("README.md"));
+    ui.app.md_view = MdView::Split;
+    ui.settle(0.5);
+    ui.check(
+        ui.find("Split").is_some(),
+        "Markdown files have the Editor / Split / Preview switch",
+    );
+    ui.check(
+        ui.find("Endpoints").is_some(),
+        "the Markdown preview renders headings",
+    );
+    ui.check(
+        ui.find("cargo run").is_some(),
+        "the preview renders inline code",
+    );
+    ui.shot("31-markdown-split");
+    ui.app.open_file(&rs.join("deploy.sh"));
+    ui.settle(0.5);
+    ui.check(
+        ui.find("ƒ  build").is_some(),
+        "shell functions show in Structure",
+    );
+    ui.check(
+        ui.find("ƒ  deploy").is_some(),
+        "shell `function name` shows in Structure",
+    );
+    ui.shot("32-shell-script");
 
     println!("\n==== UI screens: {} problem(s) ====", ui.problems.len());
     for p in &ui.problems {

@@ -227,7 +227,19 @@ impl OpenDoc {
 
     /// Recomputes outline and syntax errors.
     pub fn refresh_structure(&mut self) {
-        let Some(syntax) = &self.syntax else { return };
+        let Some(syntax) = &self.syntax else {
+            // Config files, scripts and Markdown: a lexer-level outline.
+            if let Some(name) = self
+                .doc
+                .path
+                .as_deref()
+                .and_then(std::path::Path::file_name)
+            {
+                self.outline =
+                    phorge_syntax::outline_by_name(&name.to_string_lossy(), &self.doc.text);
+            }
+            return;
+        };
         self.outline = syntax.outline();
         self.syntax_errors = syntax
             .errors(50)

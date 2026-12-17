@@ -19,7 +19,28 @@ impl TemplateLang {
             Some(Self::Blade)
         } else if lower.ends_with(".twig") {
             Some(Self::Twig)
-        } else if lower.ends_with(".html") || lower.ends_with(".htm") {
+        } else if [
+            ".html",
+            ".htm",
+            ".xml",
+            ".xml.dist",
+            ".svg",
+            ".xsd",
+            ".xsl",
+            ".xslt",
+            ".plist",
+            ".csproj",
+            ".xaml",
+            ".xhtml",
+            ".wsdl",
+            ".rss",
+            ".atom",
+            ".props",
+            ".targets",
+        ]
+        .iter()
+        .any(|e| lower.ends_with(e))
+        {
             Some(Self::Html)
         } else {
             None

@@ -8,8 +8,17 @@ use crate::{HighlightKind as K, HighlightSpan};
 pub enum ConfigLang {
     Dockerfile,
     Yaml,
-    /// `.env`, `.ini`, `.conf`-style `key = value` files.
+    /// `.env`, `.ini`, `.properties`-style `key = value` files.
     Ini,
+    Toml,
+    /// Bash, sh, zsh scripts and rc files.
+    Shell,
+    PowerShell,
+    Markdown,
+    /// Directive files: nginx, Apache, Caddy, `.conf`.
+    Conf,
+    /// `.gitignore`, `.dockerignore`…
+    Ignore,
 }
 
 impl ConfigLang {
@@ -25,6 +34,62 @@ impl ConfigLang {
         if n.ends_with(".yml") || n.ends_with(".yaml") {
             return Some(Self::Yaml);
         }
+        let ext = n.rsplit_once('.').map_or("", |(_, e)| e);
+        if n.ends_with("ignore") && n.starts_with('.') || n == "codeowners" {
+            return Some(Self::Ignore);
+        }
+        match ext {
+            "toml" => return Some(Self::Toml),
+            "sh" | "bash" | "zsh" | "ksh" | "command" => return Some(Self::Shell),
+            "ps1" | "psm1" | "psd1" => return Some(Self::PowerShell),
+            "md" | "markdown" | "mdx" | "mdown" => return Some(Self::Markdown),
+            "conf" | "nginx" | "htaccess" | "vhost" => {
+                // `key = value` .conf files read better as INI.
+                return Some(Self::Conf);
+            }
+            "properties" | "cfg" | "gitconfig" | "npmrc" | "desktop" | "service" | "timer"
+            | "gitmodules" | "editorconfig" | "pylintrc" | "flake8" => return Some(Self::Ini),
+            _ => {}
+        }
+        if matches!(
+            n.as_str(),
+            ".bashrc"
+                | ".bash_profile"
+                | ".bash_aliases"
+                | ".zshrc"
+                | ".zprofile"
+                | ".profile"
+                | ".envrc"
+                | "bashrc"
+                | "zshrc"
+        ) {
+            return Some(Self::Shell);
+        }
+        if matches!(
+            n.as_str(),
+            ".htaccess" | "caddyfile" | "nginx.conf" | "httpd.conf"
+        ) {
+            return Some(Self::Conf);
+        }
+        if matches!(
+            n.as_str(),
+            "pipfile"
+                | "poetry.lock"
+                | "cargo.lock"
+                | "uv.lock"
+                | ".gitconfig"
+                | ".npmrc"
+                | ".yarnrc"
+                | ".pypirc"
+                | "setup.cfg"
+                | "tox.ini"
+        ) {
+            return Some(if n.ends_with(".lock") || n == "pipfile" {
+                Self::Toml
+            } else {
+                Self::Ini
+            });
+        }
         if n == ".env"
             || n.starts_with(".env.")
             || n.ends_with(".env")
@@ -37,6 +102,20 @@ impl ConfigLang {
             return Some(Self::Ini);
         }
         None
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Dockerfile => "Dockerfile",
+            Self::Yaml => "YAML",
+            Self::Ini => "INI",
+            Self::Toml => "TOML",
+            Self::Shell => "Shell Script",
+            Self::PowerShell => "PowerShell",
+            Self::Markdown => "Markdown",
+            Self::Conf => "Config",
+            Self::Ignore => "Ignore List",
+        }
     }
 
     /// Whether a file name is a Docker Compose file.
@@ -58,6 +137,12 @@ pub fn highlight(text: &str, lang: ConfigLang) -> Vec<HighlightSpan> {
         ConfigLang::Dockerfile => dockerfile(text, &mut out),
         ConfigLang::Yaml => yaml(text, &mut out),
         ConfigLang::Ini => ini(text, &mut out),
+        ConfigLang::Toml => crate::script_langs::toml(text, &mut out),
+        ConfigLang::Shell => crate::script_langs::shell(text, &mut out),
+        ConfigLang::PowerShell => crate::script_langs::powershell(text, &mut out),
+        ConfigLang::Markdown => crate::script_langs::markdown(text, &mut out),
+        ConfigLang::Conf => crate::script_langs::conf(text, &mut out),
+        ConfigLang::Ignore => crate::script_langs::ignore(text, &mut out),
     }
     out.sort_by_key(|s| s.start);
     out

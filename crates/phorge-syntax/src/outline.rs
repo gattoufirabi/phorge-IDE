@@ -11,6 +11,10 @@ pub enum OutlineKind {
     Method,
     Property,
     Constant,
+    /// A Markdown heading.
+    Heading,
+    /// A TOML / INI table.
+    Section,
 }
 
 impl OutlineKind {
@@ -25,6 +29,8 @@ impl OutlineKind {
             Self::Method => "m",
             Self::Property => "p",
             Self::Constant => "k",
+            Self::Heading => "#",
+            Self::Section => "§",
         }
     }
 }

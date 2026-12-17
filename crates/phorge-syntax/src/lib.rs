@@ -9,6 +9,7 @@ mod highlight;
 mod lang;
 mod outline;
 mod rename;
+mod script_langs;
 mod template;
 
 pub use config_langs::{ConfigLang, DOCKER_INSTRUCTIONS, highlight as highlight_config};
@@ -16,6 +17,7 @@ pub use generic::{GenericLang, language_for, line_comment_for, set_languages};
 pub use highlight::{HighlightKind, HighlightSpan};
 pub use lang::Lang;
 pub use outline::{OutlineItem, OutlineKind};
+pub use script_langs::outline_by_name;
 pub use template::{TemplateLang, highlight as highlight_template};
 
 /// Highlights for files the lexers cover (templates, Dockerfile, YAML,
@@ -28,6 +30,29 @@ pub fn highlight_by_name(name: &str, text: &str) -> Option<Vec<HighlightSpan>> {
         return Some(config_langs::highlight(text, l));
     }
     generic::language_for(name).map(|l| generic::highlight(text, &l))
+}
+
+/// The display name of a file's language, for files without a grammar.
+pub fn language_name(name: &str) -> Option<String> {
+    if let Some(l) = TemplateLang::from_file_name(name) {
+        let lower = name.to_ascii_lowercase();
+        return Some(match l {
+            TemplateLang::Blade => "Blade".into(),
+            TemplateLang::Twig => "Twig".into(),
+            TemplateLang::Html if lower.ends_with(".html") || lower.ends_with(".htm") => {
+                "HTML".into()
+            }
+            TemplateLang::Html => "XML".into(),
+        });
+    }
+    if let Some(l) = ConfigLang::from_file_name(name) {
+        return Some(if ConfigLang::is_compose_file(name) {
+            "Docker Compose".into()
+        } else {
+            l.name().into()
+        });
+    }
+    generic::language_for(name).map(|l| l.name)
 }
 
 use tree_sitter::{InputEdit, Parser, Point, Query, Tree};

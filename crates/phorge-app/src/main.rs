@@ -20,6 +20,7 @@ mod icons;
 mod installers;
 mod interpreter;
 mod js;
+mod markdown_view;
 mod palette;
 mod panels;
 mod plugin_install;

@@ -135,6 +135,8 @@ fn collect_symbols(
             K::Method => "method",
             K::Property => "property",
             K::Constant => "constant",
+            K::Heading => "heading",
+            K::Section => "section",
         };
         out.push(crate::palette::WsSymbol {
             name: item.name.clone(),

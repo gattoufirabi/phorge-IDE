@@ -86,6 +86,14 @@ struct Completion {
     anchor: usize,
 }
 
+/// How a Markdown file shows in the editor area.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MdView {
+    Editor,
+    Split,
+    Preview,
+}
+
 enum CloseIntent {
     Tab(usize),
     App,
@@ -159,6 +167,8 @@ pub struct PhorgeApp {
     palette: Palette,
     settings_open: bool,
     confirm_close: Option<CloseIntent>,
+    /// How Markdown files show: source, source + preview, or preview.
+    md_view: MdView,
     allow_close: bool,
     status: Option<(String, f64)>,
 
@@ -272,6 +282,7 @@ impl PhorgeApp {
             palette: Palette::default(),
             settings_open: false,
             confirm_close: None,
+            md_view: MdView::Split,
             allow_close: false,
             status: None,
             find_bar: FindBar::default(),
@@ -1976,6 +1987,13 @@ impl PhorgeApp {
             "view.tests" => self.show_tab(BottomTab::Tests),
             "view.composer" => self.show_tab(BottomTab::Composer),
             "view.framework" => self.show_tab(BottomTab::Framework),
+            "markdown.preview" => {
+                self.md_view = match self.md_view {
+                    MdView::Editor => MdView::Split,
+                    MdView::Split => MdView::Preview,
+                    MdView::Preview => MdView::Editor,
+                };
+            }
             "view.database" => self.show_tab(BottomTab::Database),
             "db.execute" => self.db_execute(),
             "test.run_all" => self.run_tests(ctx, TestScope::All),
@@ -2690,10 +2708,20 @@ impl PhorgeApp {
                                 ));
                             }
                             None => {
-                                ui.label(
-                                    RichText::new(od.syntax().map_or("Text", |s| s.lang().name()))
-                                        .small(),
+                                let name = od.syntax().map_or_else(
+                                    || {
+                                        od.doc
+                                            .path
+                                            .as_deref()
+                                            .and_then(Path::file_name)
+                                            .and_then(|n| {
+                                                phorge_syntax::language_name(&n.to_string_lossy())
+                                            })
+                                            .unwrap_or_else(|| "Text".to_owned())
+                                    },
+                                    |s| s.lang().name().to_owned(),
                                 );
+                                ui.label(RichText::new(name).small());
                             }
                         }
                         ui.label(RichText::new("UTF-8").small());
@@ -3063,13 +3091,68 @@ impl PhorgeApp {
                     .filter(|c| !c.blocks.is_empty())
                     .map(|c| &c.tints),
             };
-            if let Some(od) = self.docs.get_mut(self.active) {
+            let is_md = path.as_ref().and_then(|p| p.file_name()).is_some_and(|n| {
+                phorge_syntax::ConfigLang::from_file_name(&n.to_string_lossy())
+                    == Some(phorge_syntax::ConfigLang::Markdown)
+            });
+            let mut md_click = None;
+            if is_md {
+                ui.horizontal(|ui| {
+                    ui.add_space(8.0);
+                    ui.weak("Markdown");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add_space(8.0);
+                        for (mode, label, tip) in [
+                            (MdView::Preview, "Preview", "Rendered only"),
+                            (MdView::Split, "Split", "Source and preview side by side"),
+                            (MdView::Editor, "Editor", "Source only"),
+                        ] {
+                            if ui
+                                .selectable_label(self.md_view == mode, label)
+                                .on_hover_text(tip)
+                                .clicked()
+                            {
+                                self.md_view = mode;
+                            }
+                        }
+                    });
+                });
+                if self.md_view != MdView::Editor
+                    && let Some(od) = self.docs.get(self.active)
+                {
+                    let base = od.doc.path.as_deref().and_then(Path::parent);
+                    let id = egui::Id::new(("md-preview", od.doc.id));
+                    let theme = &self.theme;
+                    if self.md_view == MdView::Split {
+                        let width = ui.available_width() / 2.0;
+                        egui::SidePanel::right("md-preview")
+                            .resizable(true)
+                            .default_width(width)
+                            .frame(egui::Frame::new().fill(theme::c32(theme.ui.editor_background)))
+                            .show_inside(ui, |ui| {
+                                md_click =
+                                    crate::markdown_view::show(ui, &od.doc.text, theme, base, id);
+                            });
+                    } else {
+                        md_click = crate::markdown_view::show(ui, &od.doc.text, theme, base, id);
+                    }
+                }
+            }
+            let show_editor = !is_md || self.md_view != MdView::Preview;
+            if let Some(od) = self.docs.get_mut(self.active).filter(|_| show_editor) {
                 let out = od.show(ui, &style, popup_open);
                 gutter_click = out.gutter_click.zip(path.clone());
                 trigger = out.completion_trigger;
                 signature = out.signature_trigger;
                 expand = out.expand_template;
                 ctrl_click = out.ctrl_clicked;
+            }
+            if let Some(crate::markdown_view::Clicked::File(p)) = md_click {
+                if p.is_file() {
+                    self.open_file(&p);
+                } else {
+                    self.notify(format!("{} does not exist", p.display()));
+                }
             }
         });
         if let Some(i) = close {
