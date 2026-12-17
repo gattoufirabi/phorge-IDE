@@ -1,6 +1,13 @@
 # Phorge
 
-A fast, fully customizable multi-language IDE written in Rust: PHP, JavaScript / TypeScript (React, Next.js), Python and Go.
+> **A personal experiment.** Phorge was built to test what AI coding assistants can do on a large, real project.
+> It is for my own use, provided as is, with no support or stability promise. Read [About](docs/ABOUT.md) before
+> relying on it.
+>
+> Guides: [User guide](docs/GUIDE.md) · [Plugins](docs/PLUGINS.md) · [Development](docs/DEVELOPMENT.md) ·
+> License: [MIT](LICENSE)
+
+A fast, fully customizable multi-language IDE written in Rust: PHP, JavaScript / TypeScript (React, Next.js), Python and Go, with Rust, Go web frameworks and more through plugins.
 
 Phorge covers the core of a full IDE: editing, navigation, code intelligence, refactoring, testing, debugging, Git and a terminal.
 Every part of the interface is configurable: themes, layout, fonts, behaviour and every key binding.
@@ -320,3 +327,8 @@ scripts/build-linux.sh --install-deps  # dist/phorge-<version>-linux-x86_64.tar.
 Both build `cargo build --release --locked` for the current machine (`-Target` / `--target` to cross-compile) and write a `.sha256` next to each archive. Phorge is a single binary (plugins, themes and assets are embedded). The Linux tarball has `install.sh` (`PREFIX=~/.local` by default) and `uninstall.sh`.
 The tarball and AppImage use the system's graphics libraries: on X11 that includes `libxkbcommon-x11` (Debian / Ubuntu:
 `libxkbcommon-x11-0`), which the `.deb` installs for you.
+
+## License
+
+MIT, see [LICENSE](LICENSE). Phorge is an independent experiment and is not affiliated with JetBrains or any other
+IDE vendor.

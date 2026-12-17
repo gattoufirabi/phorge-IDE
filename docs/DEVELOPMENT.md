@@ -1,0 +1,83 @@
+# Developing Phorge
+
+> Phorge is a personal experiment in AI-assisted coding (see [About](ABOUT.md)). These notes explain how the code is
+> organized, for anyone reading or changing it.
+
+## Build and run
+
+```sh
+cargo run -p phorge -- path/to/project          # debug build
+cargo run --release -p phorge                   # release build
+```
+
+Requirements: Rust stable (edition 2024). On Windows, use the MSVC build tools, or the GNU toolchain with MinGW.
+
+## Check your changes
+
+```sh
+cargo fmt --all
+cargo clippy --workspace --all-targets     # must print no warnings
+cargo test --workspace                     # unit tests
+```
+
+Headless UI tests render real frames with egui and check them, without opening a window. They are `#[ignore]`d
+because they take a few minutes:
+
+```sh
+PHORGE_CONFIG_DIR=/tmp/phorge-ui cargo test -p phorge ui_screens -- --ignored --nocapture
+PHORGE_CONFIG_DIR=/tmp/phorge-ui cargo test -p phorge ui_tour -- --ignored --nocapture
+```
+
+`ui_screens` walks the main screens and saves PNG screenshots to `$PHORGE_CONFIG_DIR/shots`. `ui_tour` runs every
+command from the palette and reports any that fail or panic. Both print `UI screens: N problem(s)` at the end.
+
+## Workspace
+
+Small crates with one-way dependencies. Only `phorge-app` knows about the UI.
+
+| Crate | Role |
+|---|---|
+| `phorge-core` | Documents, the multi-caret edit engine and undo, position maths, project tree, search |
+| `phorge-syntax` | Tree-sitter grammars (PHP, JS / TS / TSX, CSS, JSON, Go, Python): highlights, outline, errors. Line lexers for Blade / Twig / HTML / XML, Dockerfile, YAML, INI, TOML, shell, PowerShell, Markdown and config files. Keyword languages from plugins |
+| `phorge-config` | Settings, themes, keymap, templates and plugin manifests; TOML loading, saving and hot reload |
+| `phorge-lsp` | Async JSON-RPC language-server client over stdio |
+| `phorge-debug` | Xdebug client (DBGp over TCP) on its own thread |
+| `phorge-app` | The egui / eframe app: editor widget, panels, terminal (PTY), Git, tests, frameworks, Docker, database, plugins |
+
+Inside `phorge-app`:
+
+- `app.rs` holds the application state, the frame loop and the command dispatcher (`run_command`). The `app/`
+  folder has one file per area (`framework_ui.rs`, `plugin_manager.rs`, `docker_ui.rs`…).
+- `commands.rs` lists every command id with its title. Menus, the palette and the keymap all dispatch these ids.
+- `editor.rs` is the custom editor widget. It lays out only the visible lines.
+- `tasks.rs` runs background work (LSP, search, processes) and reports back through channels.
+- Feature modules (`framework.rs`, `plugin_routes.rs`, `api_export.rs`, `markdown_view.rs`, `git.rs`, `docker.rs`…)
+  keep their logic apart from the UI and have their own unit tests.
+
+## Conventions
+
+- **The UI thread never blocks.** Anything slow (processes, network, file scans) runs on a thread and sends a
+  `TaskEvent`.
+- **Use the real tools.** Git, Composer, test runners, Docker and language servers are run as they are, not
+  re-implemented.
+- **Errors are reported, not fatal.** A bad settings file, theme or plugin shows a message and the IDE carries on.
+- **No `unsafe`** (forbidden in the workspace) and no clippy warnings.
+- **Bundled plugins** live in `plugins/<key>/` and are built into the binary (`app/plugin_manager.rs`, `BUNDLED`).
+  Raise their `version` when you change them, so installed copies update. Community examples live in `community/`.
+- **Commit messages** describe what changed and why.
+
+## Releases
+
+```powershell
+./scripts/build-windows.ps1     # zip, and a setup.exe if Inno Setup is installed
+```
+
+```bash
+scripts/build-linux.sh --install-deps   # tar.gz, .deb and AppImage
+```
+
+Each archive gets a `.sha256` file next to it.
+
+## License
+
+MIT, see [LICENSE](../LICENSE).
