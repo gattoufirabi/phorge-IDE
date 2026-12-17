@@ -381,6 +381,10 @@ impl PhorgeApp {
     // ----- configuration -------------------------------------------------
 
     fn reload_config_dependents(&mut self, ctx: &Context) {
+        let updated = plugin_manager::update_bundled(&self.store.plugins_dir());
+        if !updated.is_empty() {
+            self.notify(format!("Updated plugins: {}", updated.join(", ")));
+        }
         let (mut themes, mut theme_errors) = self.store.load_themes();
         let (keymap, key_errors) = Keymap::build(&self.settings.keymap);
         let (all_plugins, mut plugin_errors) =

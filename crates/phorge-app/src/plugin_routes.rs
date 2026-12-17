@@ -55,10 +55,14 @@ fn join(prefix: &str, path: &str) -> String {
     if prefix.is_empty() {
         return path.to_owned();
     }
-    format!("{prefix}/{}", path.trim_start_matches('/'))
+    let rest = path.trim_start_matches('/');
+    if rest.is_empty() {
+        return prefix.to_owned();
+    }
+    format!("{prefix}/{rest}")
 }
 
-fn group<'a>(c: &'a Captures, i: usize) -> &'a str {
+fn group<'t>(c: &Captures<'t>, i: usize) -> &'t str {
     if i == 0 {
         return "";
     }
@@ -68,9 +72,24 @@ fn group<'a>(c: &'a Captures, i: usize) -> &'a str {
 /// Routes matched by `src` in `text`; `file` is where the text came from.
 pub fn extract(text: &str, src: &RouteSource, re: &Regex, file: Option<&Path>) -> Vec<PluginRoute> {
     let mut out = Vec::new();
+    // Variable -> full prefix, from the group declarations of this text.
+    let mut prefixes: std::collections::HashMap<&str, String> = std::collections::HashMap::new();
+    if !src.group.trim().is_empty()
+        && let Ok(g) = Regex::new(&format!("(?m){}", src.group))
+    {
+        for c in g.captures_iter(text) {
+            let (var, parent, prefix) = (group(&c, 1), group(&c, 2), group(&c, 3));
+            let base = prefixes.get(parent).cloned().unwrap_or_default();
+            prefixes.insert(var, join(&base, prefix));
+        }
+    }
     for c in re.captures_iter(text) {
+        let group_prefix = prefixes
+            .get(group(&c, src.receiver))
+            .cloned()
+            .unwrap_or_default();
         let raw_path = group(&c, src.path);
-        if raw_path.is_empty() && src.prefix.is_empty() {
+        if raw_path.is_empty() && src.prefix.is_empty() && group_prefix.is_empty() {
             continue;
         }
         let method = match &src.method {
@@ -84,9 +103,12 @@ pub fn extract(text: &str, src: &RouteSource, re: &Regex, file: Option<&Path>) -
         let start = c.get(0).map_or(0, |m| m.start());
         out.push(PluginRoute {
             method,
-            path: normalize_params(&join(&src.prefix, raw_path)),
+            path: normalize_params(&join(&join(&src.prefix, &group_prefix), raw_path)),
             name: group(&c, src.name).trim().to_owned(),
-            handler: group(&c, src.handler).trim().to_owned(),
+            handler: match group(&c, src.handler).trim() {
+                "func" => "(inline func)".to_owned(),
+                h => h.to_owned(),
+            },
             file: file.map(Path::to_path_buf),
             line: text[..start].matches('\n').count() + 1,
         });
@@ -426,6 +448,37 @@ handler = 3"#,
         assert!(
             seen >= samples.len(),
             "every sample matched a rule ({seen})"
+        );
+    }
+
+    #[test]
+    fn gin_groups_and_inline_handlers() {
+        let def = phorge_config::load_plugins(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins"),
+        )
+        .0
+        .into_iter()
+        .find(|p| p.key == "go-web")
+        .unwrap();
+        let gin = def
+            .manifest
+            .frameworks
+            .iter()
+            .find(|f| f.name == "Gin")
+            .unwrap();
+        let code = "func main() {\n\tr := gin.Default()\n\tr.GET(\"/ping\", func(c *gin.Context) {})\n\tapi := r.Group(\"/api\")\n\tv1 := api.Group(\"/v1\")\n\t{\n\t\tv1.GET(\"/users/:id\", handlers.GetUser)\n\t\tv1.POST(\"\", handlers.Create)\n\t}\n}\n";
+        let mut got = Vec::new();
+        for src in &gin.routes {
+            let re = Regex::new(&format!("(?m){}", src.pattern)).unwrap();
+            got.extend(extract(code, src, &re, None));
+        }
+        assert_eq!(
+            brief(&got),
+            [
+                "GET /ping (inline func) @3",
+                "GET /api/v1/users/{id} handlers.GetUser @7",
+                "POST /api/v1 handlers.Create @8"
+            ]
         );
     }
 }

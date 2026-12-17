@@ -52,6 +52,40 @@ pub(super) const BUNDLED: &[Bundled] = &[
     ),
 ];
 
+/// Rewrites installed bundled plugins that are older than the copy built
+/// into this Phorge (their files are copied once, at install time).
+/// Returns the names of the plugins updated.
+pub(super) fn update_bundled(plugins_dir: &std::path::Path) -> Vec<String> {
+    let mut updated = Vec::new();
+    for b in BUNDLED {
+        let dir = plugins_dir.join(b.key);
+        let Some(shipped) = b.manifest() else {
+            continue;
+        };
+        let Ok(text) = std::fs::read_to_string(dir.join("plugin.toml")) else {
+            continue;
+        };
+        let Ok(installed) = toml::from_str::<PluginManifest>(&text) else {
+            continue;
+        };
+        if crate::toolchains::cmp_versions(&shipped.version, &installed.version)
+            != std::cmp::Ordering::Greater
+        {
+            continue;
+        }
+        let ok = b.files.iter().all(|(f, text)| {
+            let path = dir.join(f);
+            path.parent()
+                .is_none_or(|p| std::fs::create_dir_all(p).is_ok())
+                && std::fs::write(path, text).is_ok()
+        });
+        if ok {
+            updated.push(format!("{} {}", shipped.name, shipped.version));
+        }
+    }
+    updated
+}
+
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Tab {
     #[default]
@@ -253,4 +287,31 @@ fn plugin_row(ui: &mut Ui, m: &PluginManifest, summary: &str, actions: impl FnOn
         }
         ui.weak(summary);
     });
+}
+
+#[cfg(test)]
+mod update_tests {
+    #[test]
+    fn older_bundled_copies_are_updated_once() {
+        let dir = std::env::temp_dir().join(format!("phorge-bundled-up-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("go-web")).unwrap();
+        std::fs::write(
+            dir.join("go-web/plugin.toml"),
+            "name = \"Go Web Frameworks\"\nversion = \"1.0.0\"\n",
+        )
+        .unwrap();
+        let up = super::update_bundled(&dir);
+        assert_eq!(up.len(), 1, "{up:?}");
+        assert!(up[0].starts_with("Go Web Frameworks"));
+        let text = std::fs::read_to_string(dir.join("go-web/plugin.toml")).unwrap();
+        assert!(text.contains("[[frameworks.routes]]"));
+        assert!(dir.join("go-web/templates.toml").is_file());
+        assert!(
+            super::update_bundled(&dir).is_empty(),
+            "nothing the second time"
+        );
+        assert!(!dir.join("rust").exists(), "plugins not installed stay so");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

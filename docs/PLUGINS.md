@@ -159,6 +159,12 @@ path = 3
 handler = 4
 ```
 
+Route groups: `group` is a regex whose captures 1, 2 and 3 are the new variable, its parent and the prefix
+(`group = '(\w+)\s*:?=\s*(\w+)\.Group\(\s*"([^"]*)"'` for Gin / Echo / Fiber), and `receiver` names the capture
+holding the variable a route is declared on (`api` in `api.GET(…)`); nested groups add up (`/api` + `/v1`).
+
+Bundled plugins update themselves when Phorge ships a newer version (by `version`); bump it when you change one.
+
 Parameters are normalised to `{name}` whatever the framework writes (`:id`, `<id>`, `<int:id>`, `*rest`, `{id}`).
 Methods `ANY` / `All` / empty mean any method. The framework view lists the routes: filter them, click one to jump to
 its declaration, and use **Export ▾** for a Postman collection, OpenAPI 3 (YAML / JSON), a `.http` file or a Markdown

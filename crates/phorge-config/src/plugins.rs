@@ -239,6 +239,15 @@ pub struct RouteSource {
     /// Prepended to every path found (`/api`).
     #[serde(default)]
     pub prefix: String,
+    /// Route groups: a regex whose groups 1, 2 and 3 are the new
+    /// variable, the parent variable and the prefix, like Gin's
+    /// `api := r.Group("/api")`. Routes on `api` then get `/api`.
+    #[serde(default)]
+    pub group: String,
+    /// The capture group holding the receiver of a route (`api` in
+    /// `api.GET(…)`), to apply the group prefixes.
+    #[serde(default)]
+    pub receiver: usize,
 }
 
 /// A capture group number, or fixed text.
