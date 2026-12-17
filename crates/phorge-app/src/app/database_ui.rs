@@ -343,7 +343,7 @@ fn results_grid(ui: &mut Ui, r: &QueryResult) {
                                 }
                                 Some(v) => {
                                     let short: String = v.chars().take(60).collect();
-                                    let short = short.replace('\n', "⏎");
+                                    let short = short.replace('\n', "↵");
                                     let resp = ui.label(
                                         RichText::new(if v.chars().count() > 60 {
                                             format!("{short}…")

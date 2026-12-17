@@ -19,11 +19,21 @@ pub struct ApiRoute {
 }
 
 impl ApiRoute {
+    /// Path parameters, anywhere in the path (`/books.{_format}` too).
     pub fn params(&self) -> Vec<String> {
-        self.path
-            .split('/')
-            .filter_map(|s| s.strip_prefix('{')?.strip_suffix('}').map(str::to_owned))
-            .collect()
+        let mut out = Vec::new();
+        let mut rest = self.path.as_str();
+        while let Some(start) = rest.find('{') {
+            let Some(len) = rest[start..].find('}') else {
+                break;
+            };
+            let name = &rest[start + 1..start + len];
+            if !name.is_empty() && !out.iter().any(|n| n == name) {
+                out.push(name.to_owned());
+            }
+            rest = &rest[start + len + 1..];
+        }
+        out
     }
 
     /// The folder / tag: the first segment after an `api` prefix.
@@ -78,16 +88,10 @@ fn normalize_path(uri: &str) -> String {
         .split('/')
         .filter(|s| !s.is_empty())
         .map(|s| {
-            // Laravel `{id?}`, Next `[slug]`, `[...slug]`, `[[...slug]]`.
-            if let Some(inner) = s.strip_prefix('{').and_then(|x| x.strip_suffix('}')) {
-                format!(
-                    "{{{}}}",
-                    inner
-                        .trim_end_matches('?')
-                        .split(':')
-                        .next()
-                        .unwrap_or(inner)
-                )
+            // Next `[slug]`, `[...slug]`, `[[...slug]]`; Laravel `{id?}`,
+            // Symfony `{id<\d+>}`, `{id:\d+}`, `{._format}` anywhere in a segment.
+            if s.contains('{') {
+                clean_braces(s)
             } else if s.starts_with('[') && s.ends_with(']') {
                 format!(
                     "{{{}}}",
@@ -99,6 +103,49 @@ fn normalize_path(uri: &str) -> String {
         })
         .collect();
     format!("/{}", segs.join("/"))
+}
+
+/// `{name?}`, `{name<req>}`, `{name:req}`, `{.name}` -> `{name}`, wherever
+/// they are in the segment.
+fn clean_braces(seg: &str) -> String {
+    let mut out = String::new();
+    let mut rest = seg;
+    while let Some(start) = rest.find('{') {
+        out.push_str(&rest[..start]);
+        // The closing brace of this parameter (requirements may nest braces: `\d{4}`).
+        let mut depth = 0;
+        let mut end = None;
+        for (i, c) in rest[start..].char_indices() {
+            match c {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = Some(start + i);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(end) = end else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let inner = &rest[start + 1..end];
+        let name: String = inner
+            .trim_start_matches('.')
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '-')
+            .collect();
+        if inner.starts_with('.') {
+            out.push('.');
+        }
+        out.push_str(&format!("{{{name}}}"));
+        rest = &rest[end + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Laravel / Symfony routes; `only_api` keeps paths under `/api`.
@@ -178,7 +225,12 @@ pub fn postman(name: &str, base_url: &str, routes: &[ApiRoute]) -> Value {
                         .path
                         .split('/')
                         .filter(|s| !s.is_empty())
-                        .map(|s| s.strip_prefix('{').and_then(|x| x.strip_suffix('}')).map_or_else(|| s.to_owned(), |p| format!(":{p}")))
+                        .map(|s| match s.strip_prefix('{').and_then(|x| x.strip_suffix('}')) {
+                            // A whole segment is a Postman path variable…
+                            Some(p) if !p.contains(['{', '}']) => format!(":{p}"),
+                            // …one inside a segment a {{variable}}.
+                            _ => s.replace('{', "{{").replace('}', "}}"),
+                        })
                         .collect();
                     let mut request = json!({
                         "method": r.method,
@@ -304,7 +356,10 @@ pub fn to_yaml(v: &Value) -> String {
                         s.to_lowercase().as_str(),
                         "true" | "false" | "null" | "yes" | "no" | "on" | "off"
                     )
-                    && s.parse::<f64>().is_err();
+                    // Numbers, dates, 0x1F, 1_000, y / n: YAML 1.1 would not
+                    // read these as strings.
+                    && !s.starts_with(|c: char| c.is_ascii_digit() || c == '+')
+                    && !matches!(s.to_lowercase().as_str(), "y" | "n" | "~");
                 if plain {
                     s.clone()
                 } else {
@@ -439,6 +494,31 @@ mod tests {
         assert_eq!(r[4].group(), "posts");
         assert_eq!(normalize_path("blog/[...slug]"), "/blog/{slug}");
         assert_eq!(normalize_path("/x/{id:\\d+}"), "/x/{id}");
+        assert_eq!(
+            normalize_path("/api/books.{_format}"),
+            "/api/books.{_format}"
+        );
+        assert_eq!(
+            normalize_path("/api/books/{id}{._format}"),
+            "/api/books/{id}.{_format}"
+        );
+        assert_eq!(normalize_path("/y/{year<\\d{4}>}"), "/y/{year}");
+        let r = ApiRoute {
+            method: "GET".into(),
+            path: "/api/books/{id}.{_format}".into(),
+            name: String::new(),
+            source: String::new(),
+        };
+        assert_eq!(r.params(), ["id", "_format"]);
+        let pm = postman("x", "http://x", &[r]);
+        assert_eq!(
+            pm["item"][0]["item"][0]["request"]["url"]["raw"],
+            "{{baseUrl}}/api/books/{{id}}.{{_format}}"
+        );
+        assert_eq!(
+            to_yaml(&json!({"a": "2024-01-01", "b": "0x1F", "c": "y", "d": "v1"})),
+            "a: \"2024-01-01\"\nb: \"0x1F\"\nc: \"y\"\nd: v1\n"
+        );
     }
 
     #[test]
@@ -473,7 +553,8 @@ mod tests {
         assert!(http.contains("### users.update\nPUT {{baseUrl}}/api/v1/users/{{user}}\n"));
 
         let yaml = to_yaml(&doc);
-        assert!(yaml.contains("openapi: 3.0.3\n"), "{yaml}");
+        // Version numbers start with a digit: quoted, so YAML keeps them strings.
+        assert!(yaml.contains("openapi: \"3.0.3\"\n"), "{yaml}");
         assert!(yaml.contains("info:\n  title: Demo\n"), "{yaml}");
         assert!(yaml.contains("  \"/api/v1/users/{user}\":\n"), "{yaml}");
         assert!(

@@ -218,6 +218,16 @@ impl LspClient {
         *lock(&self.settings) = settings;
     }
 
+    /// Tells the server its settings changed, so it asks again
+    /// (`workspace/configuration`) and re-checks open files.
+    pub fn did_change_configuration(&self) -> Result<()> {
+        let settings = lock(&self.settings).clone();
+        self.notify(
+            "workspace/didChangeConfiguration",
+            json!({ "settings": settings }),
+        )
+    }
+
     pub fn did_open(&self, uri: &Uri, language_id: &str, text: &str, version: i32) -> Result<()> {
         self.notify(
             "textDocument/didOpen",

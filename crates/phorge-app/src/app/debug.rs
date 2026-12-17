@@ -200,6 +200,9 @@ impl PhorgeApp {
 
     /// Runs the active PHP file with Xdebug enabled, listening first.
     pub(super) fn debug_file(&mut self, ctx: &Context) {
+        if self.active_php_path().is_none() {
+            return;
+        }
         self.start_listening();
         let port = self.settings.debug.port.to_string();
         let args = vec![
@@ -337,7 +340,7 @@ impl PhorgeApp {
             let paused = self.debug.paused;
             for (label, tip, c) in [
                 ("▶ Resume", "F9", DebugCommand::Run),
-                ("⤼ Over", "F8", DebugCommand::StepOver),
+                ("↷ Over", "F8", DebugCommand::StepOver),
                 ("↘ Into", "F7", DebugCommand::StepInto),
                 ("↗ Out", "Shift+F8", DebugCommand::StepOut),
             ] {

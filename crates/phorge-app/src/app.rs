@@ -42,6 +42,10 @@ mod plugins;
 mod runconfig;
 mod templates;
 mod toolchain_ui;
+#[cfg(test)]
+mod ui_screens;
+#[cfg(test)]
+mod ui_tour;
 pub use installer_ui::InstallerEvent;
 mod wasm_plugins;
 pub use plugins::PluginDone;
@@ -176,6 +180,8 @@ pub struct PhorgeApp {
     installer: installer_ui::InstallerState,
     /// A command to type into the terminal once it is up.
     pending_terminal: Option<(String, PathBuf)>,
+    /// The executables a running version detection was started for.
+    toolchains_snapshot: HashMap<crate::toolchains::Tool, String>,
     /// Whether the bottom panel was shown last frame, and how many times it
     /// has been opened (its panel id).
     bottom_open: bool,
@@ -205,6 +211,7 @@ pub struct PhorgeApp {
 
 impl PhorgeApp {
     pub fn new(cc: &eframe::CreationContext<'_>, initial_path: Option<PathBuf>) -> Self {
+        use_symbol_fallback(&cc.egui_ctx);
         let mut config_errors = Vec::new();
         let mut store = ConfigStore::new().unwrap_or_else(|e| {
             config_errors.push(e.to_string());
@@ -277,6 +284,7 @@ impl PhorgeApp {
             toolchains: toolchain_ui::ToolchainState::default(),
             installer: installer_ui::InstallerState::default(),
             pending_terminal: None,
+            toolchains_snapshot: HashMap::new(),
             bottom_open: false,
             bottom_gen: 0,
             nav: Vec::new(),
@@ -428,8 +436,40 @@ impl PhorgeApp {
 
     // ----- documents & project ------------------------------------------
 
+    /// Esc closes the frontmost tool window (Languages & Drivers, Plugins,
+    /// Settings) when nothing else used the key (menus, palette, editor).
+    fn close_window_on_escape(&mut self, ctx: &Context) {
+        if egui::Popup::is_any_open(ctx) {
+            return;
+        }
+        let any = self.installer.open || self.plugin_mgr.open || self.settings_open;
+        if !any || !ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            return;
+        }
+        if self.installer.open {
+            self.installer.open = false;
+        } else if self.plugin_mgr.open {
+            self.plugin_mgr.open = false;
+        } else {
+            self.settings_open = false;
+        }
+    }
+
     fn open_project(&mut self, root: PathBuf) {
         let root = std::fs::canonicalize(&root).map(strip_unc).unwrap_or(root);
+        // Tabs of the previous project go (unsaved ones stay, so nothing is lost).
+        if self.project.as_ref().is_some_and(|p| p.root != root) {
+            for i in (0..self.docs.len()).rev() {
+                let outside = self.docs[i]
+                    .doc
+                    .path
+                    .as_ref()
+                    .is_none_or(|p| !p.starts_with(&root));
+                if outside && !self.docs[i].doc.is_dirty() {
+                    self.close_tab(i, true);
+                }
+            }
+        }
         let tree = ProjectTree::scan(
             &root,
             &self.settings.project.excluded_dirs,
@@ -999,9 +1039,11 @@ impl PhorgeApp {
                 stopped.push(l.label.clone());
             }
         }
-        if stopped.iter().any(|s| s == "PHP") {
+        let php_stopped = stopped.iter().any(|s| s == "PHP");
+        if php_stopped {
             self.lsp = None;
         }
+        let mut stopped_exts: Vec<String> = Vec::new();
         self.servers.retain_mut(|s| {
             let needed = open.iter().any(|(p, php)| {
                 !php && p.extension().is_some_and(|e| {
@@ -1017,9 +1059,21 @@ impl PhorgeApp {
             let idle = now.duration_since(*s.idle_since.get_or_insert(now)) > SERVER_IDLE;
             if idle {
                 stopped.push(s.label.clone());
+                stopped_exts.extend(s.exts.iter().map(|e| e.to_lowercase()));
             }
             !idle
         });
+        // Their diagnostics would otherwise stay in Problems forever.
+        if php_stopped || !stopped_exts.is_empty() {
+            self.lsp_diags.retain(|p, _| {
+                let ext = p
+                    .extension()
+                    .map(|e| e.to_string_lossy().to_lowercase())
+                    .unwrap_or_default();
+                let php = matches!(ext.as_str(), "php" | "phtml" | "inc");
+                !(php_stopped && php) && !stopped_exts.contains(&ext)
+            });
+        }
         for name in &stopped {
             self.servers_tried.remove(name);
             self.lsp_log.push_back(format!(
@@ -1272,7 +1326,11 @@ impl PhorgeApp {
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.set_min_width(320.0);
+                    // Tall enough for up to 10 rows: egui otherwise keeps the
+                    // height of the first, shorter list and cuts rows in half.
+                    let row = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
                     egui::ScrollArea::vertical()
+                        .min_scrolled_height((visible.len().min(10) as f32 * row).min(260.0))
                         .max_height(260.0)
                         .show(ui, |ui| {
                             for &i in &visible {
@@ -1397,6 +1455,20 @@ impl PhorgeApp {
     }
 
     /// Saves and runs the active PHP file (with extra interpreter args).
+    /// The current file's path if it is PHP; otherwise says so.
+    pub(super) fn active_php_path(&mut self) -> Option<PathBuf> {
+        let od = self.docs.get(self.active)?;
+        let path = od.doc.path.clone()?;
+        if od.doc.is_php() {
+            return Some(path);
+        }
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        self.notify(format!("{name} is not a PHP file"));
+        None
+    }
+
     fn run_php_file(&mut self, ctx: &Context, args: Vec<String>) {
         let Some(od) = self.docs.get(self.active) else {
             return;
@@ -1430,12 +1502,12 @@ impl PhorgeApp {
     /// Runs a command in the integrated terminal (it can prompt there:
     /// UAC, sudo, licences), changing to `cwd` first.
     pub(super) fn run_in_terminal(&mut self, line: String, cwd: PathBuf) {
-        let shell = crate::terminal::default_shell(&self.settings.terminal.shell).to_lowercase();
-        let cd = if shell.contains("cmd") {
-            format!("cd /d \"{}\" & ", cwd.display())
-        } else {
-            format!("cd \"{}\"; ", cwd.display())
-        };
+        let shell = crate::terminal::default_shell(&self.settings.terminal.shell);
+        let cd = crate::installers::ShellKind::of(&shell).cd_then(&cwd);
+        // A shell that has exited cannot take the command: start a new one.
+        if self.terminal.as_ref().is_some_and(Terminal::has_exited) {
+            self.terminal = None;
+        }
         self.pending_terminal = Some((format!("{cd}{line}"), cwd));
         self.settings.ui.show_bottom_panel = true;
         self.bottom_tab = BottomTab::Terminal;
@@ -1470,8 +1542,10 @@ impl PhorgeApp {
             }
         }
         if let Some(t) = &mut self.terminal {
-            if let Some((line, _)) = self.pending_terminal.take() {
-                t.run_line(&line);
+            if !t.has_exited() {
+                if let Some((line, _)) = self.pending_terminal.take() {
+                    t.run_line(&line);
+                }
             }
             let (fg, bg) = (
                 theme::c32(self.theme.ui.text),
@@ -1684,6 +1758,14 @@ impl PhorgeApp {
                 let _ = std::fs::create_dir_all(&dir);
                 open_in_file_manager(&dir);
             }
+            "api.export_postman" => self.export_api_command(api_export_ui::ExportFormat::Postman),
+            "api.export_openapi_yaml" => {
+                self.export_api_command(api_export_ui::ExportFormat::OpenApiYaml)
+            }
+            "api.export_openapi_json" => {
+                self.export_api_command(api_export_ui::ExportFormat::OpenApiJson)
+            }
+            "api.export_http" => self.export_api_command(api_export_ui::ExportFormat::Http),
             "toolchains.manage" => {
                 let tool = self
                     .docs
@@ -1798,7 +1880,7 @@ impl PhorgeApp {
             "editor.parameter_info" => self.request_signature(),
             "editor.insert_template" => self.open_template_list(),
             "php.analyse" => {
-                if let Some(p) = self.docs.get(self.active).and_then(|d| d.doc.path.clone()) {
+                if let Some(p) = self.active_php_path() {
                     self.run_analysis(p, true);
                 }
             }
@@ -1819,7 +1901,11 @@ impl PhorgeApp {
                 .active_doc()
                 .into_iter()
                 .for_each(OpenDoc::toggle_comment),
-            "php.run" => self.run_php_file(ctx, Vec::new()),
+            "php.run" => {
+                if self.active_php_path().is_some() {
+                    self.run_php_file(ctx, Vec::new());
+                }
+            }
             "debug.file" => self.debug_file(ctx),
             "debug.listen" => {
                 if self.debug.is_listening() {
@@ -1922,7 +2008,7 @@ impl PhorgeApp {
                 self.show_tab(BottomTab::Terminal);
             }
             "php.lint" => {
-                if let Some(path) = self.docs.get(self.active).and_then(|d| d.doc.path.clone()) {
+                if let Some(path) = self.active_php_path() {
                     tasks::lint(
                         self.tasks_tx.clone(),
                         self.settings.php.executable.clone(),
@@ -2008,6 +2094,7 @@ impl PhorgeApp {
                         (&self.lsp, self.server_settings(&self.settings.lsp.command))
                     {
                         lsp.client.set_settings(v);
+                        let _ = lsp.client.did_change_configuration();
                     }
                 }
                 TaskEvent::SymbolsIndexed { files, symbols } => {
@@ -3013,6 +3100,84 @@ impl PhorgeApp {
     }
 }
 
+/// UI text falls back to the monospace font too: symbols such as ▾ and ≡
+/// are only in Hack, and showed as boxes in menus and buttons.
+fn use_symbol_fallback(ctx: &Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    let mono = fonts
+        .families
+        .get(&egui::FontFamily::Monospace)
+        .and_then(|f| f.first())
+        .cloned();
+    if let (Some(mono), Some(prop)) = (
+        mono,
+        fonts.families.get_mut(&egui::FontFamily::Proportional),
+    ) {
+        if !prop.contains(&mono) {
+            prop.push(mono);
+        }
+    }
+    ctx.set_fonts(fonts);
+}
+
+#[cfg(test)]
+mod glyph_tests {
+    /// Every symbol in a UI string can be drawn (a missing one shows as a box).
+    #[test]
+    fn ui_symbols_are_in_the_fonts() {
+        let ctx = egui::Context::default();
+        super::use_symbol_fallback(&ctx);
+        let _ = ctx.run(egui::RawInput::default(), |_| {});
+        let font = egui::FontId::proportional(13.0);
+        // The check can fail: plain egui fonts lack ▾, ours have it.
+        let plain = egui::Context::default();
+        let _ = plain.run(egui::RawInput::default(), |_| {});
+        assert!(!plain.fonts(|f| f.has_glyph(&font, '▾')));
+        assert!(ctx.fonts(|f| f.has_glyph(&font, '▾')));
+        assert!(!ctx.fonts(|f| f.has_glyph(&font, '⤼')));
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut missing = Vec::new();
+        let mut stack = vec![src];
+        while let Some(dir) = stack.pop() {
+            for e in std::fs::read_dir(&dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                    continue;
+                }
+                if p.extension().is_none_or(|x| x != "rs") {
+                    continue;
+                }
+                for (n, line) in std::fs::read_to_string(&p).unwrap().lines().enumerate() {
+                    if line.trim_start().starts_with("//") {
+                        continue;
+                    }
+                    // Characters inside string literals only.
+                    let mut in_str = false;
+                    let mut prev = ' ';
+                    for c in line.chars() {
+                        if c == '"' && prev != '\\' {
+                            in_str = !in_str;
+                        } else if in_str
+                            && !c.is_ascii()
+                            && c != '\u{fe0f}'
+                            && !ctx.fonts(|f| f.has_glyph(&font, c))
+                        {
+                            missing.push(format!("{c:?} at {}:{}", p.display(), n + 1));
+                        }
+                        prev = c;
+                    }
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "glyphs the UI font cannot draw:\n{}",
+            missing.join("\n")
+        );
+    }
+}
+
 impl eframe::App for PhorgeApp {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.poll_config(ctx);
@@ -3118,6 +3283,7 @@ impl eframe::App for PhorgeApp {
         self.installer_window(ctx);
         self.rename_dialog(ctx);
         self.replace_files_dialog(ctx);
+        self.close_window_on_escape(ctx);
         self.sync_lsp();
 
         // Background work (LSP, tasks) reports through channels: keep polling.

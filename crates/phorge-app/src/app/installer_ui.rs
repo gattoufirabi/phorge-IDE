@@ -30,6 +30,8 @@ pub struct PhpDrivers {
     pub loaded: Vec<String>,
     pub bundled: Vec<String>,
     pub warning: Option<String>,
+    /// Extra ini files are read too (Debian / Ubuntu conf.d).
+    pub scans_dir: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -46,6 +48,7 @@ pub(super) struct InstallerState {
     tool: Tool,
     tab: Tab,
     managers: Option<Vec<Manager>>,
+    managers_loading: bool,
     releases: HashMap<Tool, Vec<Release>>,
     fetching: Vec<Tool>,
     custom: String,
@@ -62,6 +65,7 @@ impl Default for InstallerState {
             tool: Tool::Php,
             tab: Tab::Versions,
             managers: None,
+            managers_loading: false,
             releases: HashMap::new(),
             fetching: Vec::new(),
             custom: String::new(),
@@ -83,6 +87,13 @@ enum Act {
 }
 
 impl PhorgeApp {
+    /// Whether a lookup of the window is still running.
+    #[cfg(test)]
+    pub(super) fn installer_busy(&self) -> bool {
+        let st = &self.installer;
+        st.loading_drivers || !st.fetching.is_empty()
+    }
+
     /// Opens the window on `tool` (versions tab) or its drivers.
     pub(super) fn open_installer(&mut self, tool: Option<Tool>, drivers: bool) {
         let st = &mut self.installer;
@@ -98,7 +109,10 @@ impl PhorgeApp {
     pub(super) fn on_installer(&mut self, ev: InstallerEvent) {
         let st = &mut self.installer;
         match ev {
-            InstallerEvent::Managers(m) => st.managers = Some(m),
+            InstallerEvent::Managers(m) => {
+                st.managers_loading = false;
+                st.managers = Some(m);
+            }
             InstallerEvent::Releases(t, r) => {
                 st.fetching.retain(|x| *x != t);
                 st.releases.insert(t, r);
@@ -118,8 +132,8 @@ impl PhorgeApp {
     fn installer_load(&mut self) {
         let tx = self.tasks_tx.clone();
         let st = &mut self.installer;
-        if st.managers.is_none() {
-            st.managers = Some(Vec::new());
+        if st.managers.is_none() && !st.managers_loading {
+            st.managers_loading = true;
             let tx = tx.clone();
             std::thread::spawn(move || {
                 let _ = tx.send(TaskEvent::Installer(InstallerEvent::Managers(
@@ -159,6 +173,7 @@ impl PhorgeApp {
                     loaded: installers::loaded_extensions(&exe),
                     bundled: installers::bundled_extensions(&exe),
                     warning: installers::startup_warning(&exe),
+                    scans_dir: installers::php_scans_ini_dir(&exe),
                     exe,
                 }),
                 Tool::Python => InstallerEvent::Packages(tool, {
@@ -263,11 +278,19 @@ impl PhorgeApp {
                 let Some(ini) = self.installer.php.as_ref().and_then(|p| p.ini.clone()) else {
                     return;
                 };
-                let res = std::fs::read_to_string(&ini).and_then(|text| {
-                    std::fs::write(&ini, installers::set_extension(&text, &name, on))
-                });
+                let res =
+                    std::fs::read_to_string(&ini).and_then(|text| match installers::set_extension(
+                        &text, &name, on,
+                    ) {
+                        Some(new) => std::fs::write(&ini, new).map(|()| true),
+                        None => Ok(false),
+                    });
                 match res {
-                    Ok(()) => self.notify(format!(
+                    Ok(false) => self.notify(format!(
+                        "{name} is not enabled in php.ini but in another ini file (php --ini lists them){}",
+                        if cfg!(windows) { "" } else { "; on Debian / Ubuntu: sudo phpdismod NAME" }.replace("NAME", &name)
+                    )),
+                    Ok(true) => self.notify(format!(
                         "{name} {} in {}",
                         if on { "enabled" } else { "disabled" },
                         ini.display()
@@ -294,7 +317,9 @@ impl PhorgeApp {
         }
         for t in &installed {
             ui.horizontal(|ui| {
-                let on = t.path.eq_ignore_ascii_case(&current);
+                let on = t.path.eq_ignore_ascii_case(&current)
+                    || (!current.contains(['/', '\\'])
+                        && self.toolchains_version(tool).as_deref() == Some(t.version.as_str()));
                 ui.label(RichText::new(format!("{} {}", tool.name(), t.version)).strong());
                 ui.weak(&t.path);
                 if on {
@@ -320,8 +345,10 @@ impl PhorgeApp {
                 ui.weak("Fetching supported versions…");
             }
         });
-        if managers.is_empty() {
+        if self.installer.managers_loading {
             ui.weak("Looking for package managers…");
+        } else if managers.is_empty() {
+            ui.colored_label(ui.visuals().warn_fg_color, "No supported package manager found (winget, Scoop, uv, nvm, fnm, pyenv, Homebrew, apt…).");
         } else {
             ui.weak(format!(
                 "Package managers here: {}",
@@ -411,6 +438,7 @@ impl PhorgeApp {
 
     fn drivers_tab(&mut self, ui: &mut Ui, act: &mut Option<Act>) {
         let tool = self.installer.tool;
+        let shell = crate::terminal::default_shell(&self.settings.terminal.shell);
         let root = self.project.as_ref().map(|p| p.root.clone());
         let managers = self.installer.managers.clone().unwrap_or_default();
         ui.horizontal(|ui| {
@@ -478,7 +506,7 @@ impl PhorgeApp {
                         if state.get(i).copied().unwrap_or(false) {
                             ui.label("✔ installed");
                         } else if let Some(cmd) =
-                            installers::package_install(tool, p, &root, &python)
+                            installers::package_install(tool, p, &root, &python, &shell)
                         {
                             if ui.small_button("Install").on_hover_text(&cmd).clicked() {
                                 *act = Some(Act::Run(cmd, root.clone()));
@@ -501,6 +529,13 @@ impl PhorgeApp {
             version.as_deref().unwrap_or("?"),
             php.exe
         ));
+        if php.scans_dir {
+            ui.weak(if cfg!(windows) {
+                "This PHP also reads extra ini files (PHP_INI_SCAN_DIR; php --ini lists them): extensions enabled there cannot be switched off here."
+            } else {
+                "This PHP also reads ini files from a conf.d folder: extensions enabled there are switched off with phpdismod."
+            });
+        }
         if let Some(w) = &php.warning {
             ui.colored_label(ui.visuals().warn_fg_color, w);
         }

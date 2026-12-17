@@ -21,6 +21,9 @@ param(
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 if (-not $OutDir) { $OutDir = Join-Path $Root "dist" }
+# Absolute: Inno Setup resolves OutputDir relative to the .iss file.
+if (-not [IO.Path]::IsPathRooted($OutDir)) { $OutDir = Join-Path (Get-Location) $OutDir }
+$OutDir = [IO.Path]::GetFullPath($OutDir)
 
 function Fail([string]$msg) { Write-Host "error: $msg" -ForegroundColor Red; exit 1 }
 
@@ -69,10 +72,11 @@ $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
 Write-Host "Portable:  $zip" -ForegroundColor Green
 
 # Optional installer (Inno Setup 6).
-$iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+# Path to ISCC.exe: on PATH, or in Inno Setup's usual install folders.
+$iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
 if (-not $iscc) {
     foreach ($p in "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe", "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe") {
-        if (Test-Path $p) { $iscc = Get-Item $p; break }
+        if (Test-Path $p) { $iscc = $p; break }
     }
 }
 if ($NoInstaller) {
@@ -112,7 +116,9 @@ Name: "{group}\Phorge"; Filename: "{app}\phorge.exe"
 Name: "{autodesktop}\Phorge"; Filename: "{app}\phorge.exe"; Tasks: desktopicon
 
 [Registry]
-Root: HKA; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{olddata};{app}"; Tasks: addtopath; Check: NeedsAddPath(ExpandConstant('{app}'))
+; Per-user installs change the user PATH, all-users installs the system PATH.
+Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{olddata};{app}"; Tasks: addtopath; Check: (not IsAdminInstallMode) and NeedsAddPath(ExpandConstant('{app}'))
+Root: HKLM; Subkey: "SYSTEM\CurrentControlSet\Control\Session Manager\Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{olddata};{app}"; Tasks: addtopath; Check: IsAdminInstallMode and NeedsAddPath(ExpandConstant('{app}'))
 
 [Run]
 Filename: "{app}\phorge.exe"; Description: "Launch Phorge"; Flags: nowait postinstall skipifsilent
@@ -120,12 +126,17 @@ Filename: "{app}\phorge.exe"; Description: "Launch Phorge"; Flags: nowait postin
 [Code]
 function NeedsAddPath(Dir: string): Boolean;
 var Paths: string;
+    Ok: Boolean;
 begin
-  if not RegQueryStringValue(HKEY_CURRENT_USER, 'Environment', 'Path', Paths) then Paths := '';
+  if IsAdminInstallMode then
+    Ok := RegQueryStringValue(HKEY_LOCAL_MACHINE, 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment', 'Path', Paths)
+  else
+    Ok := RegQueryStringValue(HKEY_CURRENT_USER, 'Environment', 'Path', Paths);
+  if not Ok then Paths := '';
   Result := Pos(';' + Uppercase(Dir) + ';', ';' + Uppercase(Paths) + ';') = 0;
 end;
 "@ | Set-Content -Encoding utf8 $iss
-    & $iscc.FullName /Q $iss
+    & $iscc /Q $iss
     if ($LASTEXITCODE -ne 0) { Fail "Inno Setup failed" }
     Remove-Item $iss
     Write-Host "Installer: $(Join-Path $OutDir "$Name-setup.exe")" -ForegroundColor Green

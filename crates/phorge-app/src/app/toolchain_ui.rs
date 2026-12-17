@@ -45,15 +45,14 @@ impl PhorgeApp {
     }
 
     /// PATH for commands, with the chosen Node first (None: unchanged).
-    pub(super) fn tool_path_env(&self) -> Option<String> {
+    pub(super) fn tool_path_env(&self) -> Option<std::ffi::OsString> {
         let node = std::path::PathBuf::from(self.tool_exe(Tool::Node));
-        let dir = node.parent().filter(|d| !d.as_os_str().is_empty())?;
-        let sep = if cfg!(windows) { ";" } else { ":" };
-        Some(format!(
-            "{}{sep}{}",
-            dir.display(),
-            std::env::var("PATH").unwrap_or_default()
-        ))
+        let dir = node
+            .parent()
+            .filter(|d| !d.as_os_str().is_empty())?
+            .to_path_buf();
+        let rest = std::env::var_os("PATH").unwrap_or_default();
+        std::env::join_paths(std::iter::once(dir).chain(std::env::split_paths(&rest))).ok()
     }
 
     pub(super) fn toolchains_list(&self, tool: Tool) -> Vec<Toolchain> {
@@ -75,6 +74,7 @@ impl PhorgeApp {
         }
         self.toolchains.detecting = true;
         let exes: Vec<(Tool, String)> = Tool::ALL.iter().map(|t| (*t, self.tool_exe(*t))).collect();
+        self.toolchains_snapshot = exes.iter().cloned().collect();
         let tx = self.tasks_tx.clone();
         std::thread::spawn(move || {
             let found = Tool::ALL
@@ -90,13 +90,23 @@ impl PhorgeApp {
     }
 
     pub(super) fn on_toolchains(&mut self, found: Vec<Toolchain>, current: Vec<(Tool, String)>) {
+        // Keep only answers for executables still configured: the user may
+        // have switched version while detection ran.
+        let still: Vec<bool> = current
+            .iter()
+            .map(|(t, _)| self.toolchains_snapshot.get(t) == Some(&self.tool_exe(*t)))
+            .collect();
         let st = &mut self.toolchains;
         st.detecting = false;
         st.found.clear();
         for t in found {
             st.found.entry(t.tool).or_default().push(t);
         }
-        st.versions = current.into_iter().collect();
+        for ((t, v), keep) in current.into_iter().zip(still) {
+            if keep {
+                st.versions.insert(t, v);
+            }
+        }
     }
 
     /// The PHP version servers and tools should assume: the language level
@@ -175,7 +185,10 @@ impl PhorgeApp {
             });
         }
         for t in &list {
-            let on = same_exe(&t.path, &current);
+            // A bare command ("php") is whichever install answers to it.
+            let on = same_exe(&t.path, &current)
+                || (!current.contains(['/', '\\'])
+                    && self.toolchains.versions.get(&tool) == Some(&t.version));
             let r = ui
                 .selectable_label(
                     on,

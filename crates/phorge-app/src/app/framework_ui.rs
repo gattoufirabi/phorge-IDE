@@ -69,7 +69,7 @@ pub(super) struct FrameworkState {
     filter: String,
     routes: Option<RouteList>,
     /// Export web routes too, not only `/api`.
-    export_all: bool,
+    pub(super) export_all: bool,
     commands: Option<Result<Vec<ConsoleCommand>, String>>,
     models: Option<Vec<Model>>,
     services: Option<Result<Vec<Service>, String>>,

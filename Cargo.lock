@@ -2496,6 +2496,7 @@ dependencies = [
  "phorge-debug",
  "phorge-lsp",
  "phorge-syntax",
+ "png",
  "portable-pty",
  "rfd",
  "roxmltree",

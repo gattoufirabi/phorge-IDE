@@ -530,7 +530,7 @@ impl GitState {
                     self.requested.clear();
                 }
                 self.status_line = if failed {
-                    format!("✗ {message}")
+                    format!("✖ {message}")
                 } else {
                     message
                 };

@@ -438,8 +438,17 @@ pub fn loaded_extensions(exe: &str) -> Vec<String> {
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('[') && !l.contains([':', '=']))
-        .map(|l| l.to_lowercase().replace(' ', "_"))
+        .map(|l| match l.to_lowercase().replace(' ', "_").as_str() {
+            "zend_opcache" => "opcache".to_owned(),
+            other => other.to_owned(),
+        })
         .collect()
+}
+
+/// Whether a PHP also reads extra ini files (Debian / Ubuntu `conf.d`),
+/// where extensions are usually enabled instead of php.ini.
+pub fn php_scans_ini_dir(exe: &str) -> bool {
+    php(exe, &["-r", "echo php_ini_scanned_files() ? 1 : 0;"]).is_some_and(|s| s.trim() == "1")
 }
 
 /// The first startup warning a PHP prints (an extension built for
@@ -534,37 +543,71 @@ fn extension_line(line: &str, name: &str) -> Option<bool> {
     (base == name).then_some(active)
 }
 
-/// php.ini text with extension `name` turned on or off: uncomments or
-/// comments its line, or adds one. Also makes sure `extension_dir` is set
-/// on Windows, where a fresh php.ini leaves it commented out.
-pub fn set_extension(ini: &str, name: &str, on: bool) -> String {
+/// php.ini text with extension `name` turned on or off: uncomments the
+/// real `;extension=name` line (not an example inside a comment block),
+/// comments active ones, or adds a line. Also sets `extension_dir` on
+/// Windows, where a fresh php.ini leaves it commented out. None when
+/// turning off an extension php.ini does not enable (it comes from another
+/// ini file, e.g. Debian's conf.d).
+pub fn set_extension(ini: &str, name: &str, on: bool) -> Option<String> {
     let nl = if ini.contains("\r\n") { "\r\n" } else { "\n" };
     let mut lines: Vec<String> = ini.lines().map(str::to_owned).collect();
-    let mut found = false;
-    for l in &mut lines {
-        match extension_line(l, name) {
-            Some(active) if !found => {
-                found = true;
-                if active != on {
-                    *l = if on {
-                        l.trim().trim_start_matches(';').trim_start().to_owned()
-                    } else {
-                        format!(";{}", l.trim())
-                    };
-                }
+    let matches: Vec<(usize, bool)> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(i, l)| extension_line(l, name).map(|a| (i, a)))
+        .collect();
+    if on {
+        // An active line, else the canonical `;extension=x` (no space after
+        // the `;`: lines like `;   extension=x` are documentation examples).
+        let target = matches
+            .iter()
+            .find(|(_, a)| *a)
+            .or_else(|| {
+                matches.iter().find(|(i, _)| {
+                    !lines[*i]
+                        .trim_start()
+                        .trim_start_matches(';')
+                        .starts_with(char::is_whitespace)
+                })
+            })
+            .or_else(|| matches.first())
+            .map(|(i, _)| *i);
+        match target {
+            Some(i) => {
+                lines[i] = lines[i]
+                    .trim()
+                    .trim_start_matches(';')
+                    .trim_start()
+                    .to_owned()
             }
-            // Duplicates: leave only the first one active.
-            Some(true) if found => *l = format!(";{}", l.trim()),
-            _ => {}
+            None => {
+                let key = if name == "xdebug" || name == "opcache" {
+                    "zend_extension"
+                } else {
+                    "extension"
+                };
+                lines.push(format!("{key}={name}"));
+            }
         }
-    }
-    if !found && on {
-        let key = if name == "xdebug" || name == "opcache" {
-            "zend_extension"
-        } else {
-            "extension"
-        };
-        lines.push(format!("{key}={name}"));
+        // Duplicates: only one active line.
+        for (i, active) in &matches {
+            if *active && Some(*i) != target {
+                lines[*i] = format!(";{}", lines[*i].trim());
+            }
+        }
+    } else {
+        let active: Vec<usize> = matches
+            .iter()
+            .filter(|(_, a)| *a)
+            .map(|(i, _)| *i)
+            .collect();
+        if active.is_empty() {
+            return None;
+        }
+        for i in active {
+            lines[i] = format!(";{}", lines[i].trim());
+        }
     }
     if on && cfg!(windows) {
         let has_dir = lines
@@ -587,23 +630,43 @@ pub fn set_extension(ini: &str, name: &str, on: bool) -> String {
     }
     let mut out = lines.join(nl);
     out.push_str(nl);
-    out
+    Some(out)
 }
 
 /// The command that installs a driver a PHP does not ship with (Linux and
 /// macOS packages, or PECL); None on Windows, where it is a DLL to download.
 pub fn extension_install(name: &str, php_line: &str, managers: &[Manager]) -> Option<String> {
+    extension_install_on(name, php_line, managers, cfg!(windows))
+}
+
+fn extension_install_on(
+    name: &str,
+    php_line: &str,
+    managers: &[Manager],
+    windows: bool,
+) -> Option<String> {
     let pkg = match name {
         "pdo_mysql" | "mysqli" => "mysql",
         "pdo_pgsql" | "pgsql" => "pgsql",
         "pdo_sqlite" | "sqlite3" => "sqlite3",
-        "pdo_sqlsrv" | "sqlsrv" => return Some(format!("sudo pecl install {name}")),
+        "pdo_sqlsrv" | "sqlsrv" if !windows => {
+            return Some(format!("sudo pecl install {name}"));
+        }
         n => n,
     };
+    if windows {
+        // Windows extensions are DLLs to download, not packages.
+        return None;
+    }
     if managers.contains(&Manager::Apt) {
         return Some(format!("sudo apt-get install -y php{php_line}-{pkg}"));
     }
     if managers.contains(&Manager::Dnf) {
+        let pkg = match pkg {
+            "mysql" => "mysqlnd",
+            "sqlite3" => "pdo",
+            p => p,
+        };
         return Some(format!("sudo dnf install -y php-{pkg}"));
     }
     if managers.contains(&Manager::Pacman) {
@@ -616,14 +679,64 @@ pub fn extension_install(name: &str, php_line: &str, managers: &[Manager]) -> Op
             _ => return None,
         });
     }
-    if cfg!(windows) {
-        return None;
-    }
     matches!(
         name,
         "redis" | "xdebug" | "mongodb" | "pdo_sqlsrv" | "sqlsrv"
     )
     .then(|| format!("pecl install {name}"))
+}
+
+// ------------------------------------------------------------------ shells
+
+/// How the terminal's shell wants arguments quoted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellKind {
+    PowerShell,
+    Cmd,
+    Sh,
+}
+
+impl ShellKind {
+    pub fn of(shell: &str) -> Self {
+        let s = shell.to_lowercase();
+        let name = s.rsplit(['/', '\\']).next().unwrap_or(&s);
+        if name.starts_with("cmd") {
+            ShellKind::Cmd
+        } else if name.starts_with("powershell") || name.starts_with("pwsh") {
+            ShellKind::PowerShell
+        } else {
+            ShellKind::Sh
+        }
+    }
+
+    /// One literal argument.
+    pub fn quote(self, s: &str) -> String {
+        match self {
+            ShellKind::PowerShell => format!("'{}'", s.replace('\'', "''")),
+            ShellKind::Cmd => format!("\"{s}\""),
+            ShellKind::Sh => format!("'{}'", s.replace('\'', "'\\''")),
+        }
+    }
+
+    /// A program path to run (PowerShell needs `&` before a quoted path).
+    pub fn program(self, path: &str) -> String {
+        if !path.contains([' ', '\'', '$', '`', '&', '(', ')']) {
+            return path.to_owned();
+        }
+        match self {
+            ShellKind::PowerShell => format!("& {}", self.quote(path)),
+            k => k.quote(path),
+        }
+    }
+
+    /// `cd <dir>` followed by the separator for the next command.
+    pub fn cd_then(self, dir: &Path) -> String {
+        let d = dir.display().to_string();
+        match self {
+            ShellKind::Cmd => format!("cd /d {} & ", self.quote(&d)),
+            k => format!("cd {}; ", k.quote(&d)),
+        }
+    }
 }
 
 // ------------------------------------------------- packages (Node, Python, Go)
@@ -745,10 +858,17 @@ pub fn python_installed(python: &str, pkgs: &[Package]) -> Vec<bool> {
 /// The command adding `pkg` to a project: the project's own package
 /// manager (npm / yarn / pnpm / bun), `go get`, or pip for the chosen
 /// Python (a project `.venv` wins).
-pub fn package_install(tool: Tool, pkg: &Package, root: &Path, python: &str) -> Option<String> {
+pub fn package_install(
+    tool: Tool,
+    pkg: &Package,
+    root: &Path,
+    python: &str,
+    shell: &str,
+) -> Option<String> {
+    let kind = ShellKind::of(shell);
     let q = |s: &str| {
-        if s.contains(['[', ' ']) {
-            format!("\"{s}\"")
+        if s.contains(['[', ' ', '$', '\'', '"']) {
+            kind.quote(s)
         } else {
             s.to_owned()
         }
@@ -772,11 +892,7 @@ pub fn package_install(tool: Tool, pkg: &Package, root: &Path, python: &str) -> 
             } else {
                 python.to_owned()
             };
-            let py = if py.contains(' ') {
-                format!("& \"{py}\"")
-            } else {
-                py
-            };
+            let py = kind.program(&py);
             Some(format!("{py} -m pip install {}", q(pkg.name)))
         }
         Tool::Php => None,
@@ -861,17 +977,26 @@ mod tests {
     #[test]
     fn extensions_toggle_in_php_ini() {
         let ini = ";extension_dir = \"ext\"\r\n;extension=pdo_mysql\r\nextension=curl\r\n;zend_extension=xdebug\r\n";
-        let on = set_extension(ini, "pdo_mysql", true);
+        let on = set_extension(ini, "pdo_mysql", true).unwrap();
         assert!(on.contains("\r\nextension=pdo_mysql\r\n"), "{on}");
         if cfg!(windows) {
             assert!(on.starts_with("extension_dir = \"ext\"\r\n"), "{on}");
         }
-        let off = set_extension(ini, "curl", false);
+        let off = set_extension(ini, "curl", false).unwrap();
         assert!(off.contains(";extension=curl"));
-        let x = set_extension(ini, "xdebug", true);
+        let x = set_extension(ini, "xdebug", true).unwrap();
         assert!(x.contains("\r\nzend_extension=xdebug\r\n"));
         // Not in the file: appended.
-        let added = set_extension("[PHP]\n", "intl", true);
+        let added = set_extension("[PHP]\n", "intl", true).unwrap();
+        // Turning off what php.ini does not enable: nothing to do.
+        assert!(set_extension(ini, "intl", false).is_none());
+        // The documentation example is skipped for the real line.
+        let doc = ";   extension=mysqli\n;extension=mysqli\n";
+        assert!(
+            set_extension(doc, "mysqli", true)
+                .unwrap()
+                .starts_with(";   extension=mysqli\nextension=mysqli\n")
+        );
         assert!(added.contains("\nextension=intl\n"));
         // Old style names are recognised.
         assert_eq!(
@@ -888,11 +1013,21 @@ mod tests {
     #[test]
     fn driver_packages() {
         assert_eq!(
-            extension_install("pdo_pgsql", "8.3", &[Manager::Apt]).as_deref(),
+            extension_install_on("pdo_pgsql", "8.3", &[Manager::Apt], false).as_deref(),
             Some("sudo apt-get install -y php8.3-pgsql")
         );
+        // Windows extensions are DLLs, not packages.
         assert_eq!(
-            extension_install("sqlsrv", "8.3", &[Manager::Apt]).as_deref(),
+            extension_install_on("pdo_pgsql", "8.3", &[Manager::Apt], true),
+            None
+        );
+        assert_eq!(extension_install_on("sqlsrv", "8.3", &[], true), None);
+        assert_eq!(
+            extension_install_on("mysqli", "8.3", &[Manager::Dnf], false).as_deref(),
+            Some("sudo dnf install -y php-mysqlnd")
+        );
+        assert_eq!(
+            extension_install_on("sqlsrv", "8.3", &[Manager::Apt], false).as_deref(),
             Some("sudo pecl install sqlsrv")
         );
     }
@@ -932,17 +1067,30 @@ mod tests {
             ["github.com/jackc/pgx/v5"]
         );
         assert_eq!(
-            package_install(Tool::Node, &node[0], &dir, "python").as_deref(),
+            package_install(Tool::Node, &node[0], &dir, "python", "pwsh").as_deref(),
             Some("npm install mysql2")
         );
         assert_eq!(
-            package_install(Tool::Go, &go[0], &dir, "python").as_deref(),
+            package_install(Tool::Go, &go[0], &dir, "python", "pwsh").as_deref(),
             Some("go get github.com/go-sql-driver/mysql@latest")
         );
         let py = common_packages(Tool::Python);
         assert_eq!(
-            package_install(Tool::Python, &py[1], &dir, "python").as_deref(),
-            Some("python -m pip install \"psycopg[binary]\"")
+            package_install(Tool::Python, &py[1], &dir, "python", "powershell.exe").as_deref(),
+            Some("python -m pip install 'psycopg[binary]'")
+        );
+        let spaced = "C:\\Program Files\\Python\\python.exe";
+        assert_eq!(
+            package_install(Tool::Python, &py[1], &dir, spaced, "cmd.exe").as_deref(),
+            Some("\"C:\\Program Files\\Python\\python.exe\" -m pip install \"psycopg[binary]\"")
+        );
+        assert_eq!(
+            package_install(Tool::Python, &py[1], &dir, spaced, "pwsh").as_deref(),
+            Some("& 'C:\\Program Files\\Python\\python.exe' -m pip install 'psycopg[binary]'")
+        );
+        assert_eq!(
+            ShellKind::Sh.cd_then(Path::new("/home/a b")),
+            "cd '/home/a b'; "
         );
         std::fs::remove_dir_all(&dir).unwrap();
         // The interpreter running the build has no psycopg necessarily, but

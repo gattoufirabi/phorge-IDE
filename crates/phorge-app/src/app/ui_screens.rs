@@ -1,0 +1,509 @@
+//! Visual UI test: drives the IDE headlessly like a user (clicking widgets
+//! by their accessible label, typing), and saves screenshots rendered by a
+//! small software rasterizer, for checking layouts by eye.
+//!
+//! `PHORGE_CONFIG_DIR=<tmp> cargo test -p phorge ui_screens -- --ignored --nocapture`
+//! writes `<tmp>/shots/*.png` and prints every step that could not find
+//! the widget it wanted.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use egui::epaint::{ClippedPrimitive, Primitive};
+use egui::{Color32, Context, Event, Pos2, RawInput, Rect, TextureId, vec2};
+
+use super::PhorgeApp;
+
+const W: usize = 1280;
+const H: usize = 800;
+
+struct Canvas {
+    px: Vec<[f32; 4]>,
+}
+
+impl Canvas {
+    fn new() -> Self {
+        Self {
+            px: vec![[0.0, 0.0, 0.0, 1.0]; W * H],
+        }
+    }
+
+    fn draw(
+        &mut self,
+        prims: &[ClippedPrimitive],
+        textures: &HashMap<TextureId, (usize, usize, Vec<Color32>)>,
+    ) {
+        for p in prims {
+            let Primitive::Mesh(mesh) = &p.primitive else {
+                continue;
+            };
+            let tex = textures.get(&mesh.texture_id);
+            let clip = p
+                .clip_rect
+                .intersect(Rect::from_min_size(Pos2::ZERO, vec2(W as f32, H as f32)));
+            if clip.width() <= 0.0 || clip.height() <= 0.0 {
+                continue;
+            }
+            for tri in mesh.indices.chunks_exact(3) {
+                let [a, b, c] = [tri[0], tri[1], tri[2]].map(|i| &mesh.vertices[i as usize]);
+                let area = (b.pos.x - a.pos.x) * (c.pos.y - a.pos.y)
+                    - (b.pos.y - a.pos.y) * (c.pos.x - a.pos.x);
+                if area.abs() < 1e-6 {
+                    continue;
+                }
+                let x0 = a
+                    .pos
+                    .x
+                    .min(b.pos.x)
+                    .min(c.pos.x)
+                    .max(clip.min.x)
+                    .floor()
+                    .max(0.0) as usize;
+                let x1 = a
+                    .pos
+                    .x
+                    .max(b.pos.x)
+                    .max(c.pos.x)
+                    .min(clip.max.x)
+                    .ceil()
+                    .min(W as f32) as usize;
+                let y0 = a
+                    .pos
+                    .y
+                    .min(b.pos.y)
+                    .min(c.pos.y)
+                    .max(clip.min.y)
+                    .floor()
+                    .max(0.0) as usize;
+                let y1 = a
+                    .pos
+                    .y
+                    .max(b.pos.y)
+                    .max(c.pos.y)
+                    .min(clip.max.y)
+                    .ceil()
+                    .min(H as f32) as usize;
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                        let w0 = ((b.pos.x - px) * (c.pos.y - py)
+                            - (b.pos.y - py) * (c.pos.x - px))
+                            / area;
+                        let w1 = ((c.pos.x - px) * (a.pos.y - py)
+                            - (c.pos.y - py) * (a.pos.x - px))
+                            / area;
+                        let w2 = 1.0 - w0 - w1;
+                        if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
+                            continue;
+                        }
+                        let col = |f: fn(Color32) -> u8| {
+                            (w0 * f32::from(f(a.color))
+                                + w1 * f32::from(f(b.color))
+                                + w2 * f32::from(f(c.color)))
+                                / 255.0
+                        };
+                        let mut src = [
+                            col(|c| c.r()),
+                            col(|c| c.g()),
+                            col(|c| c.b()),
+                            col(|c| c.a()),
+                        ];
+                        if let Some((tw, th, data)) = tex {
+                            let u = w0 * a.uv.x + w1 * b.uv.x + w2 * c.uv.x;
+                            let v = w0 * a.uv.y + w1 * b.uv.y + w2 * c.uv.y;
+                            let tx = ((u * *tw as f32) as usize).min(tw - 1);
+                            let ty = ((v * *th as f32) as usize).min(th - 1);
+                            let t = data[ty * tw + tx];
+                            let tc = [t.r(), t.g(), t.b(), t.a()].map(|v| f32::from(v) / 255.0);
+                            for i in 0..4 {
+                                src[i] *= tc[i];
+                            }
+                        }
+                        // Premultiplied alpha, as egui paints.
+                        let d = &mut self.px[y * W + x];
+                        for i in 0..4 {
+                            d[i] = src[i] + d[i] * (1.0 - src[3]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn save(&self, path: &Path) {
+        let file = std::fs::File::create(path).unwrap();
+        let mut enc = png::Encoder::new(std::io::BufWriter::new(file), W as u32, H as u32);
+        enc.set_color(png::ColorType::Rgb);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut w = enc.write_header().unwrap();
+        let data: Vec<u8> = self
+            .px
+            .iter()
+            .flat_map(|p| [p[0], p[1], p[2]].map(|v| (v.clamp(0.0, 1.0) * 255.0) as u8))
+            .collect();
+        w.write_image_data(&data).unwrap();
+    }
+}
+
+struct Ui {
+    app: PhorgeApp,
+    ctx: Context,
+    frame: eframe::Frame,
+    time: f64,
+    textures: HashMap<TextureId, (usize, usize, Vec<Color32>)>,
+    last: Vec<ClippedPrimitive>,
+    /// Accessible widgets of the last frame: label -> bounds.
+    widgets: Vec<(String, Rect)>,
+    shots: PathBuf,
+    problems: Vec<String>,
+    pointer: Pos2,
+}
+
+impl Ui {
+    fn run(&mut self, events: Vec<Event>) {
+        self.time += 1.0 / 30.0;
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(W as f32, H as f32))),
+            time: Some(self.time),
+            events,
+            ..Default::default()
+        };
+        let app = &mut self.app;
+        let frame = &mut self.frame;
+        let out = self
+            .ctx
+            .run(input, |ctx| eframe::App::update(app, ctx, frame));
+        for (id, delta) in &out.textures_delta.set {
+            let egui::ImageData::Color(img) = &delta.image;
+            let [w, h] = img.size;
+            match delta.pos {
+                None => {
+                    self.textures.insert(*id, (w, h, img.pixels.clone()));
+                }
+                Some([x, y]) => {
+                    if let Some((tw, _, data)) = self.textures.get_mut(id) {
+                        for row in 0..h {
+                            for col in 0..w {
+                                data[(y + row) * *tw + x + col] = img.pixels[row * w + col];
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.last = self.ctx.tessellate(out.shapes, out.pixels_per_point);
+        for id in &out.textures_delta.free {
+            self.textures.remove(id);
+        }
+        if let Some(update) = out.platform_output.accesskit_update {
+            self.widgets = update
+                .nodes
+                .iter()
+                .filter_map(|(_, n)| {
+                    let label = n.label().or_else(|| n.value())?.trim().to_owned();
+                    let b = n.bounds()?;
+                    (!label.is_empty()).then(|| {
+                        (
+                            label,
+                            Rect::from_min_max(
+                                Pos2::new(b.x0 as f32, b.y0 as f32),
+                                Pos2::new(b.x1 as f32, b.y1 as f32),
+                            ),
+                        )
+                    })
+                })
+                .collect();
+        }
+        std::thread::sleep(Duration::from_millis(3));
+    }
+
+    fn frames(&mut self, n: usize) {
+        for _ in 0..n {
+            self.run(Vec::new());
+        }
+    }
+
+    fn settle(&mut self, secs: f64) {
+        let start = Instant::now();
+        while start.elapsed().as_secs_f64() < secs {
+            self.frames(2);
+        }
+    }
+
+    fn find(&self, label: &str) -> Option<Rect> {
+        let on_screen = |r: &Rect| {
+            r.width() > 0.0 && r.height() > 0.0 && r.min.x < W as f32 && r.min.y < H as f32
+        };
+        let exact = self
+            .widgets
+            .iter()
+            .rev()
+            .find(|(l, r)| l == label && on_screen(r));
+        exact
+            .or_else(|| {
+                self.widgets
+                    .iter()
+                    .rev()
+                    .find(|(l, r)| l.contains(label) && on_screen(r))
+            })
+            .map(|(_, r)| *r)
+    }
+
+    /// Clicks the widget labelled `label`; false (and noted) when missing.
+    fn click(&mut self, label: &str) -> bool {
+        self.frames(2);
+        let Some(r) = self.find(label) else {
+            let mut near: Vec<&str> = self.widgets.iter().map(|(l, _)| l.as_str()).collect();
+            near.sort_unstable();
+            near.dedup();
+            self.problems.push(format!(
+                "no widget labelled {label:?} (visible: {})",
+                near.iter()
+                    .take(60)
+                    .copied()
+                    .collect::<Vec<_>>()
+                    .join(" | ")
+            ));
+            return false;
+        };
+        let p = r.center();
+        self.pointer = p;
+        let btn = |pressed| Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        self.run(vec![Event::PointerMoved(p)]);
+        self.run(vec![btn(true)]);
+        self.run(vec![btn(false)]);
+        self.frames(3);
+        true
+    }
+
+    fn click_at(&mut self, p: Pos2) {
+        let btn = |pressed| Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        self.run(vec![Event::PointerMoved(p)]);
+        self.run(vec![btn(true)]);
+        self.run(vec![btn(false)]);
+        self.frames(2);
+    }
+
+    fn check(&mut self, ok: bool, what: &str) {
+        if !ok {
+            self.problems.push(format!("check failed: {what}"));
+        }
+    }
+
+    fn key(&mut self, key: egui::Key) {
+        let ev = |pressed| Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        self.run(vec![ev(true), ev(false)]);
+        self.frames(2);
+    }
+
+    fn type_text(&mut self, text: &str) {
+        self.run(vec![Event::Text(text.to_owned())]);
+        self.frames(2);
+    }
+
+    fn shot(&mut self, name: &str) {
+        self.frames(2);
+        let mut c = Canvas::new();
+        c.draw(&self.last, &self.textures);
+        c.save(&self.shots.join(format!("{name}.png")));
+        println!("shot {name}");
+    }
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            copy_dir(&p, &to.join(e.file_name()));
+        } else {
+            std::fs::copy(&p, to.join(e.file_name())).unwrap();
+        }
+    }
+}
+
+#[test]
+#[ignore = "renders the UI; run with PHORGE_CONFIG_DIR set"]
+fn ui_screens() {
+    let cfg = PathBuf::from(std::env::var_os("PHORGE_CONFIG_DIR").expect("set PHORGE_CONFIG_DIR"));
+    let shots = cfg.join("shots");
+    let _ = std::fs::remove_dir_all(&shots);
+    std::fs::create_dir_all(&shots).unwrap();
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let work = cfg.join("screens");
+    let _ = std::fs::remove_dir_all(&work);
+    for d in ["laravel-demo", "next-demo"] {
+        copy_dir(&examples.join(d), &work.join(d));
+    }
+
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+    let app = PhorgeApp::new(&cc, None);
+    let mut ui = Ui {
+        app,
+        ctx,
+        frame: eframe::Frame::_new_kittest(),
+        time: 0.0,
+        textures: HashMap::new(),
+        last: Vec::new(),
+        widgets: Vec::new(),
+        shots,
+        problems: Vec::new(),
+        pointer: Pos2::ZERO,
+    };
+    ui.frames(5);
+    ui.shot("01-welcome");
+
+    let laravel = work.join("laravel-demo");
+    ui.app.open_project(laravel.clone());
+    ui.settle(3.0);
+    let controller = laravel.join("app/Http/Controllers/PostController.php");
+    let file = if controller.is_file() {
+        controller
+    } else {
+        laravel.join("routes/web.php")
+    };
+    ui.app.open_file(&file);
+    ui.settle(8.0);
+    ui.shot("02-laravel-file");
+
+    // Status-bar version switcher and its menu.
+    if ui.click("PHP 8") {
+        ui.shot("03-php-version-menu");
+        let marked = ui.widgets.iter().any(|(l, _)| l.starts_with('✔'));
+        ui.check(marked, "the version menu marks the PHP in use");
+        if ui.click("Install another PHP version") {
+            ui.settle(6.0);
+            ui.shot("04-install-php");
+            ui.click("Drivers & packages");
+            ui.settle(4.0);
+            ui.shot("05-php-drivers");
+            for tool in ["Python", "Node", "Go"] {
+                ui.click(tool);
+                ui.settle(4.0);
+                ui.shot(&format!("06-drivers-{}", tool.to_lowercase()));
+            }
+            ui.click("Versions");
+            ui.settle(5.0);
+            ui.shot("07-versions-go");
+            ui.key(egui::Key::Escape);
+            ui.app.installer.open = false;
+            ui.frames(3);
+        }
+    }
+
+    // Main menu, submenus.
+    if ui.click("☰") {
+        ui.shot("08-main-menu");
+        ui.key(egui::Key::Escape);
+    }
+
+    // Completion as you type: click at the end of the last line first.
+    ui.click_at(Pos2::new(700.0, 285.0));
+    // One event per key, as a keyboard sends them.
+    for c in ["\n", "R", "o", "u"] {
+        ui.type_text(c);
+    }
+    ui.settle(1.0);
+    let popup = ui
+        .widgets
+        .iter()
+        .any(|(l, _)| l == "Route" || l.starts_with("Route "));
+    ui.check(popup, "typing `Rou` offers `Route` in the completion popup");
+    ui.settle(3.0);
+    ui.shot("09-completion");
+    ui.key(egui::Key::Escape);
+
+    // Framework panel: routes and export.
+    ui.app.run_command(&ui.ctx.clone(), "view.framework");
+    ui.settle(6.0);
+    ui.click("Routes");
+    ui.settle(6.0);
+    ui.shot("10-routes");
+    if ui.click("Export ▾") {
+        ui.shot("11-export-menu");
+        ui.key(egui::Key::Escape);
+    }
+
+    for (tab, cmd) in [
+        ("12-terminal", "view.terminal"),
+        ("13-git", "view.git"),
+        ("14-database", "view.database"),
+    ] {
+        ui.app.run_command(&ui.ctx.clone(), cmd);
+        ui.settle(3.0);
+        ui.shot(tab);
+    }
+
+    ui.app.run_command(&ui.ctx.clone(), "settings.open");
+    ui.settle(2.0);
+    ui.shot("15-settings");
+    ui.key(egui::Key::Escape);
+    ui.frames(2);
+    ui.check(!ui.app.settings_open, "Esc closes Settings");
+    ui.app.run_command(&ui.ctx.clone(), "plugins.manage");
+    ui.settle(2.0);
+    ui.shot("16-plugins");
+    ui.key(egui::Key::Escape);
+    ui.frames(2);
+    ui.check(!ui.app.plugin_mgr.open, "Esc closes Plugins");
+
+    // A light theme, the Next.js project.
+    ui.app.settings.theme = "Phorge Light".into();
+    let ctx = ui.ctx.clone();
+    ui.app.settings_changed(&ctx);
+    ui.app.open_project(work.join("next-demo"));
+    ui.settle(3.0);
+    let page = work.join("next-demo/src/app/page.tsx");
+    if page.is_file() {
+        ui.app.open_file(&page);
+    }
+    ui.settle(8.0);
+    ui.shot("17-next-light");
+    // Unsaved tabs stay (web.php was edited above); clean ones go.
+    let old_clean =
+        ui.app.docs.iter().any(|d| {
+            !d.doc.is_dirty() && d.doc.path.as_ref().is_some_and(|p| p.starts_with(&laravel))
+        });
+    let kept_dirty =
+        ui.app.docs.iter().any(|d| {
+            d.doc.is_dirty() && d.doc.path.as_ref().is_some_and(|p| p.starts_with(&laravel))
+        });
+    ui.check(
+        !old_clean && kept_dirty,
+        "switching project closes the old project's saved tabs and keeps unsaved ones",
+    );
+    if ui.click("Node ") {
+        ui.shot("18-node-menu");
+        ui.key(egui::Key::Escape);
+    }
+    ui.app.run_command(&ui.ctx.clone(), "palette.open");
+    ui.frames(3);
+    ui.type_text("export");
+    ui.settle(1.0);
+    ui.shot("19-palette");
+    ui.key(egui::Key::Escape);
+
+    println!("\n==== UI screens: {} problem(s) ====", ui.problems.len());
+    for p in &ui.problems {
+        println!("- {p}");
+    }
+}

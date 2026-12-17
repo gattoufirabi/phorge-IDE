@@ -29,3 +29,7 @@ wat = "1.258.3"
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+# Screenshots of the headless UI tests (already in the tree via eframe).
+png = "0.18"

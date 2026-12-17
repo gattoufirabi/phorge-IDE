@@ -39,7 +39,13 @@ pub struct ConfigStore {
 }
 
 impl ConfigStore {
+    /// The platform config folders, or `$PHORGE_CONFIG_DIR/{config,data}`
+    /// when that is set (portable installs, tests).
     pub fn new() -> Result<Self, ConfigError> {
+        if let Some(dir) = std::env::var_os("PHORGE_CONFIG_DIR").filter(|d| !d.is_empty()) {
+            let dir = PathBuf::from(dir);
+            return Ok(Self::at(&dir.join("config"), &dir.join("data")));
+        }
         let dirs = ProjectDirs::from("dev", "phorge", "Phorge").ok_or(ConfigError::NoConfigDir)?;
         Ok(Self::at(dirs.config_dir(), dirs.data_dir()))
     }

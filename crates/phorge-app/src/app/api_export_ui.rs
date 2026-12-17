@@ -73,19 +73,35 @@ impl PhorgeApp {
                 .unwrap_or_else(|| crate::js::next_routes(&root));
             return Ok(api_export::from_next(&routes, &root));
         }
-        match self.framework.routes() {
-            Some(Ok(routes)) => {
-                let api = api_export::from_framework(routes, !all);
-                // A project with no /api prefix: export everything.
-                Ok(if api.is_empty() && !all {
-                    api_export::from_framework(routes, false)
-                } else {
-                    api
-                })
+        // Routes view not opened yet: Laravel routes can be read statically.
+        let scanned;
+        let routes = match self.framework.routes() {
+            Some(Ok(routes)) => routes,
+            Some(Err(e)) => return Err(e.clone()),
+            None if self.framework.kind == Some(crate::framework::Framework::Laravel) => {
+                scanned = crate::framework::scan_laravel_routes(&root);
+                &scanned
             }
-            Some(Err(e)) => Err(e.clone()),
-            None => Err("The routes are still loading".into()),
+            None => return Err("open Framework > Routes first, so the routes are loaded".into()),
+        };
+        let api = api_export::from_framework(routes, !all);
+        // A project with no /api prefix: export everything.
+        Ok(if api.is_empty() && !all {
+            api_export::from_framework(routes, false)
+        } else {
+            api
+        })
+    }
+
+    /// The palette's export commands: from whichever routes this project has.
+    pub(super) fn export_api_command(&mut self, fmt: ExportFormat) {
+        let next =
+            self.framework.kind.is_none() && self.framework.js == Some(crate::js::JsKind::Next);
+        if self.framework.kind.is_none() && !next {
+            return self.notify("API export needs a Laravel, Symfony or Next.js project".into());
         }
+        let all = self.framework.export_all;
+        self.export_api(fmt, next, all);
     }
 
     pub(super) fn export_api(&mut self, fmt: ExportFormat, next: bool, all: bool) {
