@@ -347,12 +347,15 @@ pub fn check_interpreter(tx: Sender<TaskEvent>, php: String, interp: crate::inte
 
 /// Runs a shell command line (`cmd /C` on Windows, `sh -c` elsewhere).
 /// Runs a shell command line in `root`, streaming output to the Run panel.
-pub fn run_shell(tx: &Sender<TaskEvent>, root: PathBuf, line: String) {
+pub fn run_shell(tx: &Sender<TaskEvent>, root: PathBuf, line: String, path_env: Option<String>) {
     let tx = tx.clone();
     let _ = tx.send(TaskEvent::RunOutput(format!("$ {line}")));
     std::thread::spawn(move || {
         let mut cmd = shell(&line);
         cmd.current_dir(&root);
+        if let Some(p) = path_env {
+            cmd.env("PATH", p);
+        }
         let out = tx.clone();
         let status = stream_lines(cmd, move |l| {
             let _ = out.send(TaskEvent::RunOutput(l));

@@ -10,16 +10,18 @@ pub enum Tool {
     Php,
     Python,
     Go,
+    Node,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 3] = [Tool::Php, Tool::Python, Tool::Go];
+    pub const ALL: [Tool; 4] = [Tool::Php, Tool::Python, Tool::Go, Tool::Node];
 
     pub fn name(self) -> &'static str {
         match self {
             Tool::Php => "PHP",
             Tool::Python => "Python",
             Tool::Go => "Go",
+            Tool::Node => "Node",
         }
     }
 
@@ -29,6 +31,7 @@ impl Tool {
             phorge_syntax::Lang::Php => Some(Tool::Php),
             phorge_syntax::Lang::Python => Some(Tool::Python),
             phorge_syntax::Lang::Go => Some(Tool::Go),
+            l if l.is_script() => Some(Tool::Node),
             _ => None,
         }
     }
@@ -44,6 +47,7 @@ impl Tool {
                 }
             }
             Tool::Go => "go",
+            Tool::Node => "node",
         }
     }
 }
@@ -76,6 +80,7 @@ pub fn version_of(tool: Tool, exe: &str) -> Option<String> {
         Tool::Go => run(exe, &["env", "GOVERSION"])?
             .trim_start_matches("go")
             .to_owned(),
+        Tool::Node => run(exe, &["--version"])?.trim_start_matches('v').to_owned(),
     };
     let v = v.lines().last().unwrap_or("").trim().to_owned();
     (!v.is_empty() && v.starts_with(|c: char| c.is_ascii_digit())).then_some(v)
@@ -202,6 +207,48 @@ fn candidates(tool: Tool) -> Vec<PathBuf> {
                     }
                 }
             }
+        }
+        Tool::Node => {
+            let node = |dir: &Path| {
+                if cfg!(windows) {
+                    dir.join("node.exe")
+                } else {
+                    dir.join("bin").join("node")
+                }
+            };
+            // nvm-windows, nvm, fnm, Volta, Scoop, the official installer.
+            if let Some(nvm) = std::env::var_os("NVM_HOME").map(PathBuf::from) {
+                for d in dirs_starting(&nvm, "v") {
+                    c.push(d.join("node.exe"));
+                }
+            }
+            for d in dirs_starting(&home.join(".nvm").join("versions").join("node"), "v") {
+                c.push(node(&d));
+            }
+            let fnm = [
+                std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("fnm")),
+                Some(home.join(".local").join("share").join("fnm")),
+                Some(home.join(".fnm")),
+            ];
+            for base in fnm.into_iter().flatten() {
+                for d in dirs_starting(&base.join("node-versions"), "v") {
+                    c.push(node(&d.join("installation")));
+                }
+            }
+            for d in dirs_starting(
+                &home.join(".volta").join("tools").join("image").join("node"),
+                "",
+            ) {
+                c.push(node(&d));
+            }
+            for d in dirs_starting(&home.join("scoop").join("apps"), "nodejs") {
+                c.push(d.join("current").join("node.exe"));
+            }
+            c.push(if cfg!(windows) {
+                PathBuf::from("C:\\Program Files\\nodejs\\node.exe")
+            } else {
+                PathBuf::from("/usr/local/bin/node")
+            });
         }
         Tool::Go => {
             for d in dirs_starting(&home.join("sdk"), "go") {

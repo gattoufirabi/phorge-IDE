@@ -179,6 +179,12 @@ impl PhorgeApp {
                     &self.tool_exe(crate::toolchains::Tool::Go),
                 )),
             )
+            .replace(
+                "{node}",
+                &q(std::path::Path::new(
+                    &self.tool_exe(crate::toolchains::Tool::Node),
+                )),
+            )
             .replace("{line}", &line.to_string())
             .replace("{column}", &column.to_string())
             .replace("{selection}", &quote(&selection))
@@ -200,9 +206,13 @@ impl PhorgeApp {
         }
         let tx = self.tasks_tx.clone();
         let _ = tx.send(TaskEvent::RunOutput(format!("$ {line_str}")));
+        let path_env = self.tool_path_env();
         thread::spawn(move || {
             let mut command = shell(&line_str);
             command.current_dir(&cwd);
+            if let Some(p) = path_env {
+                command.env("PATH", p);
+            }
             let (ok, status, stdout, stderr) = if output == PluginOutput::Panel && stdin.is_none() {
                 let out = tx.clone();
                 let status = stream_lines(command, move |l| {

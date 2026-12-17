@@ -28,6 +28,7 @@ macro_rules! active_lsp {
     };
 }
 
+mod api_export_ui;
 mod chrome;
 mod conflicts;
 mod database_ui;
@@ -84,7 +85,12 @@ struct Lsp {
     label: String,
     /// Extensions a non-PHP server handles.
     exts: Vec<String>,
+    /// Since when no open file needs this server (it stops after a while).
+    idle_since: Option<std::time::Instant>,
 }
+
+/// How long a language server with no open file of its language lives on.
+const SERVER_IDLE: Duration = Duration::from_secs(120);
 
 /// The server for a file: the PHP one, or the server for its extension.
 fn pick_lsp<'a>(
@@ -653,12 +659,21 @@ impl PhorgeApp {
             d.lsp_version = None;
             d.lsp_diags.clear();
         }
-        let Some(project) = &self.project else { return };
-        let cfg = &self.settings.lsp;
-        if !cfg.enabled {
+        if self.project.is_none() {
+            return;
+        }
+        if !self.settings.lsp.enabled {
             self.lsp_status = "Language server: disabled".into();
             return;
         }
+        // Servers start when a file of their language is opened (see
+        // `start_needed_servers`), and stop when none has been open for a while.
+        self.lsp_status = "Language servers start when a file needs one".into();
+    }
+
+    fn start_php_server(&mut self) {
+        let Some(project) = &self.project else { return };
+        let cfg = &self.settings.lsp;
         let init = cfg
             .initialization_options
             .as_ref()
@@ -676,6 +691,7 @@ impl PhorgeApp {
                     name: cfg.command.clone(),
                     label: "PHP".into(),
                     exts: Vec::new(),
+                    idle_since: None,
                 });
             }
             Err(e) => {
@@ -894,6 +910,16 @@ impl PhorgeApp {
         let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
             return;
         };
+        if self.lsp.is_none()
+            && !self.servers_tried.contains("PHP")
+            && self
+                .docs
+                .iter()
+                .any(|d| d.doc.is_php() && d.doc.path.is_some())
+        {
+            self.servers_tried.insert("PHP".into());
+            self.start_php_server();
+        }
         let needed = self
             .docs
             .iter()
@@ -934,6 +960,7 @@ impl PhorgeApp {
                         name: spec.name.clone(),
                         label: spec.name.clone(),
                         exts: spec.extensions.clone(),
+                        idle_since: None,
                     });
                 }
                 Err(e) => {
@@ -947,7 +974,58 @@ impl PhorgeApp {
 
     /// Sends didOpen/didChange for documents whose text changed, to the
     /// server for their language.
+    /// Stops servers no open file has needed for `SERVER_IDLE`; they start
+    /// again when such a file is opened.
+    fn stop_idle_servers(&mut self) {
+        let now = std::time::Instant::now();
+        let open: Vec<(PathBuf, bool)> = self
+            .docs
+            .iter()
+            .filter_map(|d| Some((d.doc.path.clone()?, d.doc.is_php())))
+            .collect();
+        let mut stopped = Vec::new();
+        let php_needed = open.iter().any(|(_, php)| *php);
+        if let Some(l) = &mut self.lsp {
+            if php_needed {
+                l.idle_since = None;
+            } else if now.duration_since(*l.idle_since.get_or_insert(now)) > SERVER_IDLE {
+                stopped.push(l.label.clone());
+            }
+        }
+        if stopped.iter().any(|s| s == "PHP") {
+            self.lsp = None;
+        }
+        self.servers.retain_mut(|s| {
+            let needed = open.iter().any(|(p, php)| {
+                !php && p.extension().is_some_and(|e| {
+                    s.exts
+                        .iter()
+                        .any(|x| x.eq_ignore_ascii_case(&e.to_string_lossy()))
+                })
+            });
+            if needed {
+                s.idle_since = None;
+                return true;
+            }
+            let idle = now.duration_since(*s.idle_since.get_or_insert(now)) > SERVER_IDLE;
+            if idle {
+                stopped.push(s.label.clone());
+            }
+            !idle
+        });
+        for name in &stopped {
+            self.servers_tried.remove(name);
+            self.lsp_log.push_back(format!(
+                "{name} language server stopped: no open file needs it"
+            ));
+        }
+        if !stopped.is_empty() {
+            self.lsp_status = format!("Stopped {} (unused)", stopped.join(", "));
+        }
+    }
+
     fn sync_lsp(&mut self) {
+        self.stop_idle_servers();
         self.start_needed_servers();
         for od in &mut self.docs {
             let Some(path) = &od.doc.path else { continue };

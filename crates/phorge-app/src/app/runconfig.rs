@@ -73,8 +73,12 @@ impl PhorgeApp {
                     .to_owned();
                 let tx = self.tasks_tx.clone();
                 let _ = tx.send(TaskEvent::RunOutput(format!("$ {line}")));
+                let path_env = self.tool_path_env();
                 std::thread::spawn(move || {
                     let mut cmd = tasks::shell(&line);
+                    if let Some(p) = path_env {
+                        cmd.env("PATH", p);
+                    }
                     cmd.current_dir(&cwd).envs(env);
                     let out = tx.clone();
                     let status = tasks::stream_lines(cmd, move |l| {

@@ -92,6 +92,10 @@ pub fn show(
                         ui.label("Go executable");
                         ui.text_edit_singleline(&mut s.toolchains.go);
                     });
+                    ui.horizontal(|ui| {
+                        ui.label("Node executable");
+                        ui.text_edit_singleline(&mut s.toolchains.node);
+                    });
                     ui.weak("Tip: click the version in the status bar to switch between installed versions.");
                     ui.checkbox(&mut s.php.lint_on_save, "Lint with php -l on save");
                     ui.checkbox(&mut s.php.analyze_on_save, "Run PHPStan / Psalm on save");

@@ -4,6 +4,7 @@
 //! Usage: `phorge [PROJECT_DIR | FILE]`
 
 mod analysis;
+mod api_export;
 mod app;
 mod commands;
 mod database;

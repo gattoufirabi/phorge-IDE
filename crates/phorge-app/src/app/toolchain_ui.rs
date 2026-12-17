@@ -38,7 +38,20 @@ impl PhorgeApp {
             Tool::Php => self.settings.php.executable.clone(),
             Tool::Python => self.settings.toolchains.python.clone(),
             Tool::Go => self.settings.toolchains.go.clone(),
+            Tool::Node => self.settings.toolchains.node.clone(),
         }
+    }
+
+    /// PATH for commands, with the chosen Node first (None: unchanged).
+    pub(super) fn tool_path_env(&self) -> Option<String> {
+        let node = std::path::PathBuf::from(self.tool_exe(Tool::Node));
+        let dir = node.parent().filter(|d| !d.as_os_str().is_empty())?;
+        let sep = if cfg!(windows) { ";" } else { ":" };
+        Some(format!(
+            "{}{sep}{}",
+            dir.display(),
+            std::env::var("PATH").unwrap_or_default()
+        ))
     }
 
     /// Finds installed versions (and the configured ones') in the background.
@@ -231,6 +244,7 @@ impl PhorgeApp {
             Tool::Php => self.settings.php.executable = exe,
             Tool::Python => self.settings.toolchains.python = exe,
             Tool::Go => self.settings.toolchains.go = exe,
+            Tool::Node => self.settings.toolchains.node = exe,
         }
         self.toolchains.versions.insert(tool, version.clone());
         self.settings_changed(ctx);

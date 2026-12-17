@@ -63,11 +63,13 @@ impl View {
 pub(super) struct FrameworkState {
     pub(super) kind: Option<Framework>,
     pub(super) js: Option<JsKind>,
-    next_routes: Option<Vec<NextRoute>>,
+    pub(super) next_routes: Option<Vec<NextRoute>>,
     scripts: Option<Vec<(String, String)>>,
     view: View,
     filter: String,
     routes: Option<RouteList>,
+    /// Export web routes too, not only `/api`.
+    export_all: bool,
     commands: Option<Result<Vec<ConsoleCommand>, String>>,
     models: Option<Vec<Model>>,
     services: Option<Result<Vec<Service>, String>>,
@@ -76,6 +78,14 @@ pub(super) struct FrameworkState {
     pending_hook: Option<String>,
     loading: bool,
     args: String,
+}
+
+impl FrameworkState {
+    pub(super) fn routes(&self) -> Option<Result<&Vec<crate::framework::Route>, &String>> {
+        self.routes
+            .as_ref()
+            .map(|r| r.as_ref().map(|(routes, _)| routes))
+    }
 }
 
 impl PhorgeApp {
@@ -377,7 +387,12 @@ impl PhorgeApp {
             self.run_output.clear();
             self.settings.ui.show_bottom_panel = true;
             self.bottom_tab = BottomTab::Run;
-            crate::tasks::run_shell(&self.tasks_tx, root.to_path_buf(), line);
+            crate::tasks::run_shell(
+                &self.tasks_tx,
+                root.to_path_buf(),
+                line,
+                self.tool_path_env(),
+            );
         }
     }
 
@@ -399,6 +414,7 @@ impl PhorgeApp {
         let pm = crate::js::package_manager(&root);
         let title = self.framework_title().unwrap_or_default();
         let mut reload = false;
+        let mut export = None;
         {
             let st = &mut self.framework;
             ui.horizontal(|ui| {
@@ -412,12 +428,22 @@ impl PhorgeApp {
                         .desired_width(200.0),
                 );
                 reload = ui.button("⟳").on_hover_text("Reload").clicked();
+                if matches!(st.view, View::Routes | View::NextRoutes) {
+                    super::api_export_ui::export_menu(ui, &mut st.export_all, &mut export);
+                }
                 if st.loading {
                     ui.spinner();
                 }
             });
         }
         ui.separator();
+        if let Some(fmt) = export {
+            let (next, all) = (
+                self.framework.view == View::NextRoutes,
+                self.framework.export_all,
+            );
+            self.export_api(fmt, next, all);
+        }
         if self.framework.view.is_js() {
             return self.js_view(ui, self.framework.view, &root, reload);
         }

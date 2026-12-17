@@ -327,6 +327,9 @@ pub struct PhpSettings {
 pub struct ToolchainSettings {
     pub python: String,
     pub go: String,
+    /// Node.js; its folder goes first on the PATH of npm scripts and
+    /// plugin commands, so `npm` / `npx` follow it.
+    pub node: String,
 }
 
 impl Default for ToolchainSettings {
@@ -334,6 +337,7 @@ impl Default for ToolchainSettings {
         Self {
             python: if cfg!(windows) { "python" } else { "python3" }.into(),
             go: "go".into(),
+            node: "node".into(),
         }
     }
 }
