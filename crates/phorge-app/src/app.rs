@@ -39,6 +39,7 @@ mod plugin_manager;
 mod plugins;
 mod runconfig;
 mod templates;
+mod toolchain_ui;
 mod wasm_plugins;
 pub use plugins::PluginDone;
 mod refactor;
@@ -163,6 +164,7 @@ pub struct PhorgeApp {
     tests: TestState,
     plugins: Vec<phorge_config::Plugin>,
     plugin_mgr: plugin_manager::PluginManager,
+    toolchains: toolchain_ui::ToolchainState,
     /// Whether the bottom panel was shown last frame, and how many times it
     /// has been opened (its panel id).
     bottom_open: bool,
@@ -261,6 +263,7 @@ impl PhorgeApp {
             tests: TestState::default(),
             plugins: Vec::new(),
             plugin_mgr: plugin_manager::PluginManager::default(),
+            toolchains: toolchain_ui::ToolchainState::default(),
             bottom_open: false,
             bottom_gen: 0,
             nav: Vec::new(),
@@ -317,6 +320,7 @@ impl PhorgeApp {
             }
             None => {}
         }
+        app.detect_toolchains();
         app
     }
 
@@ -661,6 +665,9 @@ impl PhorgeApp {
             .and_then(|t| serde_json::to_value(t).ok());
         match LspClient::spawn(&cfg.command, &cfg.args, &project.root, init) {
             Ok((client, rx)) => {
+                if let Some(v) = self.server_settings(&cfg.command) {
+                    client.set_settings(v);
+                }
                 self.lsp_status = format!("Language server: starting {}…", cfg.command);
                 self.lsp = Some(Lsp {
                     client,
@@ -916,6 +923,9 @@ impl PhorgeApp {
             }
             match LspClient::spawn(&spec.command, &spec.args, &root, init) {
                 Ok((client, rx)) => {
+                    if let Some(v) = self.server_settings(&spec.command) {
+                        client.set_settings(v);
+                    }
                     self.lsp_status = format!("{}: starting {}…", spec.name, spec.command);
                     self.servers.push(Lsp {
                         client,
@@ -1880,6 +1890,15 @@ impl PhorgeApp {
                     }
                     self.git.apply(r);
                 }
+                TaskEvent::Toolchains { found, current } => {
+                    self.on_toolchains(found, current);
+                    // The PHP server may have started before the version was known.
+                    if let (Some(lsp), Some(v)) =
+                        (&self.lsp, self.server_settings(&self.settings.lsp.command))
+                    {
+                        lsp.client.set_settings(v);
+                    }
+                }
                 TaskEvent::SymbolsIndexed { files, symbols } => {
                     let files: std::collections::HashSet<PathBuf> = files.into_iter().collect();
                     self.symbol_index.retain(|s| !files.contains(&s.path));
@@ -2286,6 +2305,7 @@ impl PhorgeApp {
                 self.status = None;
             }
         }
+        let mut tool_pick = None;
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 if !self.settings.ui.classic_layout {
@@ -2356,14 +2376,38 @@ impl PhorgeApp {
                                 RichText::new(format!("{} carets", od.selection_count())).small(),
                             );
                         }
-                        ui.label(
-                            RichText::new(od.syntax().map_or("Text", |s| s.lang().name())).small(),
-                        );
+                        match od
+                            .syntax()
+                            .and_then(|s| crate::toolchains::Tool::for_lang(s.lang()))
+                        {
+                            Some(tool) => {
+                                ui.menu_button(
+                                    RichText::new(self.toolchain_label(tool)).small(),
+                                    |ui| {
+                                        self.toolchain_menu(ui, tool, &mut tool_pick);
+                                    },
+                                )
+                                .response
+                                .on_hover_text(format!(
+                                    "{} used to run, test and check this file: click to switch",
+                                    tool.name()
+                                ));
+                            }
+                            None => {
+                                ui.label(
+                                    RichText::new(od.syntax().map_or("Text", |s| s.lang().name()))
+                                        .small(),
+                                );
+                            }
+                        }
                         ui.label(RichText::new("UTF-8").small());
                     }
                 });
             });
         });
+        if let Some(pick) = tool_pick {
+            self.apply_tool_pick(ctx, pick);
+        }
     }
 
     fn side_panels(&mut self, ctx: &Context) {

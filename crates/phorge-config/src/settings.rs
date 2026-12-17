@@ -17,6 +17,8 @@ pub struct Settings {
     pub debug: DebugSettings,
     pub run: RunSettings,
     pub database: DatabaseSettings,
+    /// Python and Go executables (PHP's is `php.executable`).
+    pub toolchains: ToolchainSettings,
     pub interpreter: InterpreterSettings,
     pub plugins: PluginSettings,
     /// Overrides of the default key bindings: command id -> shortcut,
@@ -37,6 +39,7 @@ impl Default for Settings {
             debug: DebugSettings::default(),
             run: RunSettings::default(),
             database: DatabaseSettings::default(),
+            toolchains: ToolchainSettings::default(),
             interpreter: InterpreterSettings::default(),
             plugins: PluginSettings::default(),
             keymap: BTreeMap::new(),
@@ -314,6 +317,25 @@ pub struct PhpSettings {
     /// "psalm" or "none".
     pub analyzer: String,
     pub analyze_on_save: bool,
+    /// PHP version the language server checks against ("8.2"); empty: the
+    /// interpreter's own version.
+    pub language_level: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ToolchainSettings {
+    pub python: String,
+    pub go: String,
+}
+
+impl Default for ToolchainSettings {
+    fn default() -> Self {
+        Self {
+            python: if cfg!(windows) { "python" } else { "python3" }.into(),
+            go: "go".into(),
+        }
+    }
 }
 
 impl Default for PhpSettings {
@@ -324,6 +346,7 @@ impl Default for PhpSettings {
             composer: "composer".into(),
             analyzer: "auto".into(),
             analyze_on_save: true,
+            language_level: String::new(),
         }
     }
 }

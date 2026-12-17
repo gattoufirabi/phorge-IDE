@@ -161,6 +161,24 @@ impl PhorgeApp {
             )
             .replace("{project}", &project.as_deref().map(q).unwrap_or_default())
             .replace("{plugin}", &q(&plugin.dir))
+            .replace(
+                "{php}",
+                &q(std::path::Path::new(
+                    &self.tool_exe(crate::toolchains::Tool::Php),
+                )),
+            )
+            .replace(
+                "{python}",
+                &q(std::path::Path::new(
+                    &self.tool_exe(crate::toolchains::Tool::Python),
+                )),
+            )
+            .replace(
+                "{go}",
+                &q(std::path::Path::new(
+                    &self.tool_exe(crate::toolchains::Tool::Go),
+                )),
+            )
             .replace("{line}", &line.to_string())
             .replace("{column}", &column.to_string())
             .replace("{selection}", &quote(&selection))

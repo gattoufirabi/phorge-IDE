@@ -16,6 +16,7 @@ Every part of the interface is configurable: themes, layout, fonts, behaviour an
 | Static analysis | PHPStan or Psalm (detected in `vendor/bin`) on save or on demand (Ctrl+Alt+Shift+A); findings appear inline and in Problems |
 | Frameworks | Laravel and Symfony: Ctrl+Click on strings opens views, Twig templates, config keys, translations, `.env` entries, route names and controller actions. Framework panel (Alt+6): routes, Eloquent models with relations, Symfony services, and `artisan` / `bin/console` commands. WordPress: every hook's registrations and call sites, Ctrl+Click a hook to list its usages |
 | Database | Database panel (Alt+3): schema browser, SQL console with history, results grid, CSV copy. SQLite, MySQL/MariaDB and PostgreSQL through PHP's PDO; the project's `.env` connection is picked up automatically. Ctrl+Enter runs the statement at the caret in `.sql` files |
+| Language versions | The status bar shows the PHP, Python or Go version of the current file; click it to switch between the installed versions Phorge finds (PATH, Scoop, WinGet, Laragon, XAMPP, WAMP, Herd, Homebrew, `py -0`, `~/sdk/go*`), browse for another, or set PHP's language level. Runs, tests, lint, plugins and the language servers (Intelephense, Pyright, gopls) follow the choice |
 | Interpreters | Run PHP, tests, Composer, console commands, lint and analysis locally, in Docker Compose / Docker, or over SSH, with paths mapped both ways (PHP > Check Interpreter) |
 | Offline analysis | Live syntax errors and a structure outline (namespaces, classes, interfaces, traits, enums, methods, properties, constants) with no server needed |
 | Find & replace | In-file find bar (Ctrl+F) and replace (Ctrl+H) with case, whole-word and regex options, `$1` capture groups, live match highlighting, "n of N", F3/Shift+F3. Project-wide replace from the Find panel, with a confirmation step |
@@ -185,7 +186,7 @@ pattern = "*.php"
 command = "fix"
 ```
 
-The command line runs in the platform shell from the project root. Placeholders: `{file}` `{dir}` `{project}` `{plugin}` `{line}` `{column}` `{selection}` `{word}` (paths and text are quoted for you).
+The command line runs in the platform shell from the project root. Placeholders: `{file}` `{dir}` `{project}` `{plugin}` `{line}` `{column}` `{selection}` `{word}`, and the chosen interpreters `{php}` `{python}` `{go}` (paths and text are quoted for you).
 Plugin commands appear in the palette and the Plugins menu. Their key bindings can be overridden in `[keymap]` like any other command.
 
 **WebAssembly plugins** run inside Phorge (the wasmi interpreter, sandboxed: no file, network or clock access, and an

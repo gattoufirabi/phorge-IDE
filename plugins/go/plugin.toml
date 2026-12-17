@@ -5,7 +5,7 @@ templates = ["templates.toml"]
 [[commands]]
 id = "run-file"
 title = "go run current file"
-run = "go run {file}"
+run = "{go} run {file}"
 files = "*.go"
 save_before = true
 keybinding = "Ctrl+Alt+Shift+R"
@@ -13,31 +13,31 @@ keybinding = "Ctrl+Alt+Shift+R"
 [[commands]]
 id = "run"
 title = "go run ."
-run = "go run ."
+run = "{go} run ."
 save_before = true
 
 [[commands]]
 id = "test"
 title = "go test ./..."
-run = "go test ./..."
+run = "{go} test ./..."
 save_before = true
 
 [[commands]]
 id = "test-package"
 title = "go test (current package)"
-run = "go test -v {dir}"
+run = "{go} test -v {dir}"
 files = "*.go"
 save_before = true
 
 [[commands]]
 id = "vet"
 title = "go vet ./..."
-run = "go vet ./..."
+run = "{go} vet ./..."
 
 [[commands]]
 id = "tidy"
 title = "go mod tidy"
-run = "go mod tidy"
+run = "{go} mod tidy"
 
 [[commands]]
 id = "fmt"

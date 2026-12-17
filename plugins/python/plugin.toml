@@ -5,7 +5,7 @@ templates = ["templates.toml"]
 [[commands]]
 id = "run-file"
 title = "Run current file"
-run = "python {file}"
+run = "{python} {file}"
 files = "*.py"
 save_before = true
 keybinding = "Ctrl+Alt+Shift+Y"
@@ -13,25 +13,25 @@ keybinding = "Ctrl+Alt+Shift+Y"
 [[commands]]
 id = "pytest"
 title = "pytest"
-run = "python -m pytest -q"
+run = "{python} -m pytest -q"
 save_before = true
 
 [[commands]]
 id = "pytest-file"
 title = "pytest current file"
-run = "python -m pytest -q {file}"
+run = "{python} -m pytest -q {file}"
 files = "*.py"
 save_before = true
 
 [[commands]]
 id = "venv"
 title = "Create .venv"
-run = "python -m venv .venv"
+run = "{python} -m venv .venv"
 
 [[commands]]
 id = "pip-install"
 title = "pip install -r requirements.txt"
-run = "python -m pip install -r requirements.txt"
+run = "{python} -m pip install -r requirements.txt"
 
 [[commands]]
 id = "ruff-format"

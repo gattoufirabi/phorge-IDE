@@ -22,6 +22,7 @@ mod tasks;
 mod terminal;
 mod testing;
 mod theme;
+mod toolchains;
 mod wasm;
 
 fn main() -> eframe::Result {

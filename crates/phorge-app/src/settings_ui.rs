@@ -74,6 +74,25 @@ pub fn show(
                         ui.label("PHP executable");
                         ui.text_edit_singleline(&mut s.php.executable);
                     });
+                    ui.horizontal(|ui| {
+                        ui.label("Language level");
+                        let shown = if s.php.language_level.is_empty() { "From interpreter".to_owned() } else { format!("PHP {}", s.php.language_level) };
+                        ComboBox::from_id_salt("php-level").selected_text(shown).show_ui(ui, |ui| {
+                            ui.selectable_value(&mut s.php.language_level, String::new(), "From interpreter");
+                            for l in ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5"] {
+                                ui.selectable_value(&mut s.php.language_level, l.to_owned(), format!("PHP {l}"));
+                            }
+                        });
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Python executable");
+                        ui.text_edit_singleline(&mut s.toolchains.python);
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Go executable");
+                        ui.text_edit_singleline(&mut s.toolchains.go);
+                    });
+                    ui.weak("Tip: click the version in the status bar to switch between installed versions.");
                     ui.checkbox(&mut s.php.lint_on_save, "Lint with php -l on save");
                     ui.checkbox(&mut s.php.analyze_on_save, "Run PHPStan / Psalm on save");
                     ui.horizontal(|ui| {

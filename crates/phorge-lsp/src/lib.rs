@@ -124,6 +124,8 @@ pub struct LspClient {
     stdin: Arc<Mutex<ChildStdin>>,
     child: Child,
     pending: Arc<Mutex<HashMap<i64, Pending>>>,
+    /// Answers to `workspace/configuration`, by section (`python.pythonPath`…).
+    settings: Arc<Mutex<Value>>,
 }
 
 impl std::fmt::Debug for LspClient {
@@ -157,6 +159,7 @@ impl LspClient {
         let stderr = child.stderr.take().context("no stderr")?;
         let (tx, rx) = unbounded();
         let pending: Arc<Mutex<HashMap<i64, Pending>>> = Arc::default();
+        let settings: Arc<Mutex<Value>> = Arc::new(Mutex::new(json!({})));
 
         {
             let tx = tx.clone();
@@ -173,16 +176,18 @@ impl LspClient {
                 })?;
         }
         {
-            let (tx, pending, stdin) = (tx.clone(), pending.clone(), stdin.clone());
+            let (tx, pending, stdin, settings) =
+                (tx.clone(), pending.clone(), stdin.clone(), settings.clone());
             thread::Builder::new()
                 .name("lsp-reader".into())
-                .spawn(move || reader_loop(stdout, &tx, &pending, &stdin))?;
+                .spawn(move || reader_loop(stdout, &tx, &pending, &stdin, &settings))?;
         }
 
         let client = Self {
             stdin,
             child,
             pending,
+            settings,
         };
         let root_uri = uri::from_path(root)?;
         #[allow(deprecated)] // root_uri is still read by many servers
@@ -205,6 +210,12 @@ impl LspClient {
             serde_json::to_value(params)?,
         )?;
         Ok((client, rx))
+    }
+
+    /// Settings handed to the server when it asks (`workspace/configuration`),
+    /// e.g. `{"python": {"pythonPath": "…"}}`. Set right after spawning.
+    pub fn set_settings(&self, settings: Value) {
+        *lock(&self.settings) = settings;
     }
 
     pub fn did_open(&self, uri: &Uri, language_id: &str, text: &str, version: i32) -> Result<()> {
@@ -469,6 +480,7 @@ fn client_capabilities() -> ClientCapabilities {
         }),
         workspace: Some(WorkspaceClientCapabilities {
             apply_edit: Some(true),
+            configuration: Some(true),
             symbol: Some(lsp_types::WorkspaceSymbolClientCapabilities::default()),
             execute_command: Some(lsp_types::DynamicRegistrationClientCapabilities::default()),
             workspace_edit: Some(WorkspaceEditClientCapabilities {
@@ -481,11 +493,24 @@ fn client_capabilities() -> ClientCapabilities {
     }
 }
 
+/// The value at a dotted `section` of the settings (`null` if absent).
+fn config_section(all: &Value, section: Option<&str>) -> Value {
+    let Some(section) = section.filter(|s| !s.is_empty()) else {
+        return all.clone();
+    };
+    section
+        .split('.')
+        .try_fold(all, |v, k| v.get(k))
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
 fn reader_loop(
     stdout: std::process::ChildStdout,
     tx: &Sender<LspEvent>,
     pending: &Mutex<HashMap<i64, Pending>>,
     stdin: &Mutex<ChildStdin>,
+    settings: &Mutex<Value>,
 ) {
     let mut reader = std::io::BufReader::new(stdout);
     loop {
@@ -517,8 +542,17 @@ fn reader_loop(
                         json!({ "applied": true })
                     }
                     "workspace/configuration" => {
-                        let n = msg["params"]["items"].as_array().map_or(0, Vec::len);
-                        Value::Array(vec![Value::Null; n])
+                        let all = lock(settings).clone();
+                        let items = msg["params"]["items"]
+                            .as_array()
+                            .cloned()
+                            .unwrap_or_default();
+                        Value::Array(
+                            items
+                                .iter()
+                                .map(|it| config_section(&all, it["section"].as_str()))
+                                .collect(),
+                        )
                     }
                     _ => Value::Null,
                 };
@@ -804,6 +838,21 @@ fn hide_console_window(_: &mut Command) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn configuration_sections_are_looked_up_by_path() {
+        let all = json!({"python": {"pythonPath": "/py"}, "intelephense": {"environment": {"phpVersion": "8.3.0"}}});
+        assert_eq!(
+            config_section(&all, Some("python")),
+            json!({"pythonPath": "/py"})
+        );
+        assert_eq!(
+            config_section(&all, Some("intelephense.environment.phpVersion")),
+            json!("8.3.0")
+        );
+        assert_eq!(config_section(&all, Some("gopls")), Value::Null);
+        assert_eq!(config_section(&all, None), all);
+    }
 
     #[test]
     fn workspace_edits_are_flattened_from_both_shapes() {

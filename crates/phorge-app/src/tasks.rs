@@ -9,6 +9,11 @@ use crossbeam_channel::Sender;
 use phorge_core::{SearchHit, SearchOptions, search_in_files};
 
 pub enum TaskEvent {
+    /// Installed toolchains, and the versions of the configured ones.
+    Toolchains {
+        found: Vec<crate::toolchains::Toolchain>,
+        current: Vec<(crate::toolchains::Tool, String)>,
+    },
     SearchDone {
         query: String,
         result: Result<Vec<SearchHit>, String>,
