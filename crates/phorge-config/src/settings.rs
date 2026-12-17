@@ -123,6 +123,8 @@ pub struct UiSettings {
     pub corner_radius: u8,
     /// Restore the previously opened project at startup.
     pub reopen_last_project: bool,
+    /// Where another project opens: "ask", "current" or "new" (window).
+    pub open_project_in: String,
 }
 
 impl Default for UiSettings {
@@ -144,6 +146,7 @@ impl Default for UiSettings {
             classic_layout: false,
             corner_radius: 4,
             reopen_last_project: true,
+            open_project_in: "ask".into(),
         }
     }
 }

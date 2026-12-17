@@ -43,6 +43,7 @@ mod intel;
 mod lsp_actions;
 mod plugin_manager;
 mod plugins;
+mod projects_ui;
 mod runconfig;
 mod templates;
 mod toolchain_ui;
@@ -214,6 +215,7 @@ pub struct PhorgeApp {
         HashMap<usize, crate::editor::LineChange>,
     )>,
     composer_scripts: Option<Vec<String>>,
+    projects: projects_ui::ProjectsState,
 }
 
 impl PhorgeApp {
@@ -308,11 +310,13 @@ impl PhorgeApp {
             analysis_running: false,
             git_marks: None,
             composer_scripts: None,
+            projects: projects_ui::ProjectsState::default(),
         };
         app.reload_config_dependents(&cc.egui_ctx);
 
         // Startup: explicit CLI path wins, else the last session.
         let state = app.store.load_state();
+        app.load_projects(&state);
         app.recent = state
             .get("recent_files")
             .and_then(|v| v.as_array())
@@ -485,6 +489,7 @@ impl PhorgeApp {
         );
         self.symbol_index.clear();
         tasks::index_symbols(self.tasks_tx.clone(), tree.files.clone());
+        self.note_recent_project(&root);
         self.project = Some(Project { root, tree });
         self.start_lsp();
         self.git = GitState::default();
@@ -1836,7 +1841,12 @@ impl PhorgeApp {
             "file.close" => self.close_tab(self.active, false),
             "project.open" => {
                 if let Some(dir) = FileDialog::new().pick_folder() {
-                    self.open_project(dir);
+                    self.request_open_project(dir);
+                }
+            }
+            "project.toggle_saved" => {
+                if let Some(root) = self.project.as_ref().map(|p| p.root.clone()) {
+                    self.toggle_saved_project(&root);
                 }
             }
             "project.refresh" => self.refresh_project(),
@@ -2261,6 +2271,7 @@ impl PhorgeApp {
             Item("file.new"),
             Item("file.open"),
             Item("project.open"),
+            Item("project.toggle_saved"),
             Sep,
             Item("file.save"),
             Item("file.save_as"),
@@ -2708,6 +2719,12 @@ impl PhorgeApp {
                                 {
                                     open = Some(dir);
                                 }
+                                ui.add_space(8.0);
+                                if let Some(p) = self
+                                    .project_list_ui(ui, (ui.available_width() - 60.0).max(80.0))
+                                {
+                                    open = Some(p);
+                                }
                             }
                         });
                 });
@@ -2739,7 +2756,7 @@ impl PhorgeApp {
 
         if let Some(p) = open {
             if p.is_dir() {
-                self.open_project(p);
+                self.request_open_project(p);
             } else {
                 self.open_file(&p);
             }
@@ -3076,7 +3093,22 @@ impl PhorgeApp {
                     cmd = Some(id);
                 }
             }
+            ui.add_space(20.0);
         });
+        let mut open = None;
+        ui.vertical_centered(|ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("welcome_projects")
+                .max_height(ui.available_height() - 8.0)
+                .show(ui, |ui| {
+                    ui.vertical_centered(|ui| {
+                        open = self.project_list_ui(ui, 360.0);
+                    });
+                });
+        });
+        if let Some(p) = open {
+            self.request_open_project(p);
+        }
         if let Some(id) = cmd {
             self.run_command(ui.ctx(), id);
         }
@@ -3137,7 +3169,9 @@ impl PhorgeApp {
     }
 
     fn persist_session(&self) {
-        let mut state = toml::Table::new();
+        // Keep what other windows wrote (the project lists).
+        let mut state = self.store.load_state();
+        state.remove("last_project");
         if let Some(p) = &self.project {
             state.insert("last_project".into(), p.root.display().to_string().into());
         }
@@ -3339,6 +3373,7 @@ impl eframe::App for PhorgeApp {
             }
         }
         self.close_dialog(ctx);
+        self.open_project_prompt(ctx);
         self.plugin_manager(ctx);
         self.installer_window(ctx);
         self.rename_dialog(ctx);

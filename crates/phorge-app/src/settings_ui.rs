@@ -69,6 +69,20 @@ pub fn show(
                     side(ui, "Project panel", &mut s.ui.show_project_panel, &mut s.ui.project_panel_side);
                     side(ui, "Structure panel", &mut s.ui.show_structure_panel, &mut s.ui.structure_panel_side);
                     ui.checkbox(&mut s.ui.reopen_last_project, "Reopen last project on startup");
+                    ui.horizontal(|ui| {
+                        ui.label("Open another project in");
+                        egui::ComboBox::from_id_salt("open_project_in")
+                            .selected_text(match s.ui.open_project_in.as_str() {
+                                "current" => "This window",
+                                "new" => "A new window",
+                                _ => "Ask each time",
+                            })
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut s.ui.open_project_in, "ask".into(), "Ask each time");
+                                ui.selectable_value(&mut s.ui.open_project_in, "current".into(), "This window");
+                                ui.selectable_value(&mut s.ui.open_project_in, "new".into(), "A new window");
+                            });
+                    });
                 });
                 section(ui, "PHP", |ui| {
                     ui.horizontal(|ui| {

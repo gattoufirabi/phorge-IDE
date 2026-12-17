@@ -22,6 +22,7 @@ commands! {
     "project.open" => "Project: Open Folder…",
     "project.refresh" => "Project: Refresh Tree",
     "project.close" => "Project: Close",
+    "project.toggle_saved" => "Project: Save / Unsave for Quick Access",
     "palette.open" => "Show Command Palette",
     "navigate.file" => "Navigate: Go to File…",
     "navigate.symbol" => "Navigate: Go to Symbol in File…",

@@ -66,6 +66,7 @@ impl PhorgeApp {
         let mut chosen: Option<String> = None;
         let mut checkout: Option<String> = None;
         let mut open_folder = false;
+        let mut open_project: Option<std::path::PathBuf> = None;
         egui::TopBottomPanel::top("toolbar")
             .exact_height(36.0)
             .show(ctx, |ui| {
@@ -83,9 +84,27 @@ impl PhorgeApp {
                         .as_ref()
                         .map_or("No project".to_owned(), |p| p.tree.root.name.clone());
                     ui.menu_button(RichText::new(format!("{project} ▾")).strong(), |ui| {
+                        if let Some(p) = self.project_list_ui(ui, 240.0) {
+                            open_project = Some(p);
+                            ui.close();
+                        }
+                        if !self.projects.saved.is_empty() || !self.projects.recent.is_empty() {
+                            ui.separator();
+                        }
                         if ui.button("Open folder…").clicked() {
                             open_folder = true;
                             ui.close();
+                        }
+                        if let Some(root) = self.project.as_ref().map(|p| p.root.clone()) {
+                            let label = if self.is_saved_project(&root) {
+                                "★ Remove from saved projects"
+                            } else {
+                                "☆ Save this project"
+                            };
+                            if ui.button(label).clicked() {
+                                chosen = Some("project.toggle_saved".into());
+                                ui.close();
+                            }
                         }
                         for id in ["project.refresh", "project.close"] {
                             if ui
@@ -213,7 +232,10 @@ impl PhorgeApp {
                 });
             });
         if open_folder && let Some(dir) = super::FileDialog::new().pick_folder() {
-            self.open_project(dir);
+            open_project = Some(dir);
+        }
+        if let Some(dir) = open_project {
+            self.request_open_project(dir);
         }
         if let Some(b) = checkout {
             self.git_action(GitAction::Checkout(b));

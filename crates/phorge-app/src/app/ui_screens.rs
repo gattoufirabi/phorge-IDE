@@ -524,6 +524,66 @@ fn ui_screens() {
     ui.settle(2.0);
     ui.shot("21-compose-yaml");
 
+    // Opening another project asks: this window or a new one.
+    ui.app.request_open_project(laravel.clone());
+    ui.settle(1.0);
+    let asked = ui.find("New window").is_some() && ui.find("This window").is_some();
+    ui.check(
+        asked,
+        "opening a second project asks this window / new window",
+    );
+    ui.shot("22-open-where");
+    ui.click("New window");
+    ui.settle(0.5);
+    let spawned = ui
+        .app
+        .projects
+        .spawned
+        .iter()
+        .any(|p| p.ends_with("laravel-demo"));
+    let kept = ui
+        .app
+        .project
+        .as_ref()
+        .is_some_and(|p| p.root.ends_with("demo-project"));
+    ui.check(
+        spawned && kept,
+        "New window starts another Phorge and keeps this project",
+    );
+    ui.app.request_open_project(laravel.clone());
+    ui.settle(1.0);
+    ui.click("This window");
+    ui.settle(1.0);
+    let switched = ui
+        .app
+        .project
+        .as_ref()
+        .is_some_and(|p| p.root.ends_with("laravel-demo"));
+    ui.check(switched, "This window switches the project");
+
+    // Saved and recent projects on the welcome screen.
+    ui.app
+        .toggle_saved_project(&std::fs::canonicalize(&demo).map(super::strip_unc).unwrap());
+    ui.app.run_command(&ui.ctx.clone(), "project.close");
+    ui.settle(1.0);
+    let listed = ui.find("Saved projects").is_some()
+        && ui.find("Recent projects").is_some()
+        && ui.find("demo-project").is_some()
+        && ui.find("laravel-demo").is_some();
+    ui.check(listed, "the welcome screen lists saved and recent projects");
+    ui.shot("23-welcome-projects");
+    ui.click("demo-project");
+    ui.settle(1.0);
+    let reopened = ui
+        .app
+        .project
+        .as_ref()
+        .is_some_and(|p| p.root.ends_with("demo-project"));
+    ui.check(
+        reopened,
+        "a saved project opens with one click when none is open",
+    );
+
     println!("\n==== UI screens: {} problem(s) ====", ui.problems.len());
     for p in &ui.problems {
         println!("- {p}");
