@@ -1,12 +1,17 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- Phorge: an anvil and sparks (a forge) on a rounded hexagon. -->
   <defs>
     <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#8a5cf6"/>
-      <stop offset="1" stop-color="#e2557a"/>
+      <stop offset="0" stop-color="#ff9a3c"/>
+      <stop offset="0.5" stop-color="#ee3d6c"/>
+      <stop offset="1" stop-color="#6d3ae8"/>
     </linearGradient>
   </defs>
-  <rect x="16" y="16" width="224" height="224" rx="44" fill="url(#g)"/>
-  <rect x="44" y="44" width="168" height="168" rx="8" fill="#111318"/>
-  <text x="60" y="150" font-family="DejaVu Sans Mono, Consolas, monospace" font-size="86" font-weight="700" fill="#ffffff">Ph</text>
-  <rect x="62" y="172" width="64" height="12" fill="#ffffff"/>
+  <polygon points="128.0,24.0 218.1,76.0 218.1,180.0 128.0,232.0 37.9,180.0 37.9,76.0" fill="url(#g)" stroke="url(#g)" stroke-width="28" stroke-linejoin="round"/>
+  <g fill="#ffffff">
+    <polygon points="56.0,128.0 88.0,116.0 196.0,116.0 196.0,140.0 176.0,142.0 160.0,152.0 154.0,170.0 178.0,184.0 178.0,198.0 86.0,198.0 86.0,184.0 110.0,170.0 104.0,152.0 90.0,143.0 72.0,138.0"/>
+    <polygon points="150.0,58.0 155.6,72.4 170.0,78.0 155.6,83.6 150.0,98.0 144.4,83.6 130.0,78.0 144.4,72.4"/>
+    <polygon points="184.0,50.0 187.4,58.6 196.0,62.0 187.4,65.4 184.0,74.0 180.6,65.4 172.0,62.0 180.6,58.6"/>
+    <polygon points="120.0,56.0 122.8,63.2 130.0,66.0 122.8,68.8 120.0,76.0 117.2,68.8 110.0,66.0 117.2,63.2"/>
+  </g>
 </svg>
