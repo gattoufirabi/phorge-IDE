@@ -3,16 +3,27 @@
 //! semantic highlighting spans, a structure outline and syntax errors.
 //! These work offline, without a language server.
 
+mod config_langs;
 mod highlight;
 mod lang;
 mod outline;
 mod rename;
 mod template;
 
+pub use config_langs::{ConfigLang, DOCKER_INSTRUCTIONS, highlight as highlight_config};
 pub use highlight::{HighlightKind, HighlightSpan};
 pub use lang::Lang;
 pub use outline::{OutlineItem, OutlineKind};
 pub use template::{TemplateLang, highlight as highlight_template};
+
+/// Highlights for files the lexers cover (templates, Dockerfile, YAML,
+/// `.env`/INI), by file name; None for other files.
+pub fn highlight_by_name(name: &str, text: &str) -> Option<Vec<HighlightSpan>> {
+    if let Some(l) = TemplateLang::from_file_name(name) {
+        return Some(template::highlight(text, l));
+    }
+    ConfigLang::from_file_name(name).map(|l| config_langs::highlight(text, l))
+}
 
 use tree_sitter::{InputEdit, Parser, Point, Query, Tree};
 

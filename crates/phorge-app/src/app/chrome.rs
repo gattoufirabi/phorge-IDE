@@ -31,6 +31,7 @@ impl PhorgeApp {
                 "Database".to_owned(),
                 "view.database",
             ),
+            (BottomTab::Docker, "🐳", "Docker".to_owned(), "view.docker"),
             (
                 BottomTab::Composer,
                 "📦",

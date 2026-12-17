@@ -9,6 +9,7 @@ mod app;
 mod commands;
 mod database;
 mod diff;
+mod docker;
 mod editor;
 mod find_bar;
 mod framework;

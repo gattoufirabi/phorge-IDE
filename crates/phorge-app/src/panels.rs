@@ -174,6 +174,7 @@ pub enum BottomTab {
     Composer,
     Framework,
     Database,
+    Docker,
     /// A WebAssembly plugin panel (index into the plugin panels).
     PluginPanel(u16),
     Git,

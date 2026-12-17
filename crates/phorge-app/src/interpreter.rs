@@ -160,6 +160,7 @@ impl Interp {
         match &self.kind {
             Kind::Local => {
                 let mut c = Command::new(program);
+                crate::toolchains::isolate_php_ini(&mut c, program);
                 c.args(&args).current_dir(cwd).envs(env.iter().cloned());
                 c
             }

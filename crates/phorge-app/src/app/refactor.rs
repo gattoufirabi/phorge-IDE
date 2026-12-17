@@ -385,7 +385,7 @@ impl PhorgeApp {
             if !self.rename_locally(p.doc, p.byte, &p.new_name) {
                 self.notify(
                     "The language server cannot rename this symbol. Intelephense needs a premium \
-                     licence for rename; Phpactor supports it for free."
+                     licence for rename; Phpactor supports it for free (Linux and macOS only)."
                         .into(),
                 );
             }

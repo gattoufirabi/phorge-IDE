@@ -160,7 +160,27 @@ impl PhorgeApp {
             Some(l) if l.is_script() => JS_KEYWORDS,
             Some(phorge_syntax::Lang::Go) => GO_KEYWORDS,
             Some(phorge_syntax::Lang::Python) => PY_KEYWORDS,
-            _ => &[],
+            Some(_) => &[],
+            None => {
+                let name = od
+                    .doc
+                    .path
+                    .as_deref()
+                    .and_then(std::path::Path::file_name)
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                match phorge_syntax::ConfigLang::from_file_name(&name) {
+                    Some(phorge_syntax::ConfigLang::Dockerfile) => {
+                        &phorge_syntax::DOCKER_INSTRUCTIONS
+                    }
+                    Some(phorge_syntax::ConfigLang::Yaml)
+                        if phorge_syntax::ConfigLang::is_compose_file(&name) =>
+                    {
+                        &crate::docker::COMPOSE_KEYS
+                    }
+                    _ => &[],
+                }
+            }
         };
         for k in keywords {
             push(&mut items, k, CompletionItemKind::KEYWORD, "keyword".into());

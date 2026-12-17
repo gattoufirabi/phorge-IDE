@@ -213,6 +213,7 @@ pub fn call(
 ) -> Result<Value, String> {
     let bridge = bridge_path().map_err(|e| format!("cannot write the bridge script: {e}"))?;
     let mut cmd = Command::new(php);
+    crate::toolchains::isolate_php_ini(&mut cmd, php);
     cmd.arg(&bridge)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

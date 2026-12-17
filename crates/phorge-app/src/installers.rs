@@ -22,7 +22,7 @@ pub enum Manager {
     Volta,
     Pyenv,
     Uv,
-    /// `go install golang.org/dl/goX.Y.Z` (needs any Go already).
+    /// `go run golang.org/dl/goX.Y.Z@latest download` (needs any Go already).
     GoDl,
     Brew,
     Apt,
@@ -40,7 +40,7 @@ impl Manager {
             Manager::Volta => "Volta",
             Manager::Pyenv => "pyenv",
             Manager::Uv => "uv",
-            Manager::GoDl => "go install golang.org/dl",
+            Manager::GoDl => "go run golang.org/dl",
             Manager::Brew => "Homebrew",
             Manager::Apt => "apt",
             Manager::Dnf => "dnf",
@@ -227,7 +227,8 @@ pub fn recipes(tool: Tool, line: &str, full: Option<&str>, managers: &[Manager])
             )),
             (Tool::Go, Manager::GoDl) if full.is_some() || line.matches('.').count() == 2 => Some(r(
                 m,
-                vec![format!("go install golang.org/dl/go{full_v}@latest"), format!("go{full_v} download")],
+                // `go run` needs no GOPATH/bin on PATH, unlike `go install` + `goX download`.
+                vec![format!("go run golang.org/dl/go{full_v}@latest download")],
                 Some("Installs into ~/sdk, next to your current Go."),
             )),
             (Tool::Go, Manager::Brew) => Some(r(m, vec![format!("brew install go@{line}")], None)),
@@ -397,6 +398,7 @@ pub const COMMON_EXTENSIONS: [&str; 18] = [
 
 fn php(exe: &str, args: &[&str]) -> Option<String> {
     let mut cmd = Command::new(exe);
+    crate::toolchains::isolate_php_ini(&mut cmd, exe);
     // Startup warnings would otherwise be mixed into the answer.
     cmd.args(["-d", "display_startup_errors=0"]).args(args);
     crate::tasks::no_window(&mut cmd);
@@ -456,6 +458,7 @@ pub fn php_scans_ini_dir(exe: &str) -> bool {
 /// into another PHP's folder (Scoop sets it machine-wide).
 pub fn startup_warning(exe: &str) -> Option<String> {
     let mut cmd = Command::new(exe);
+    crate::toolchains::isolate_php_ini(&mut cmd, exe);
     cmd.arg("-v");
     crate::tasks::no_window(&mut cmd);
     let o = cmd.output().ok()?;
@@ -932,18 +935,7 @@ mod tests {
             .collect();
         assert_eq!(
             go[0].commands,
-            [
-                "go install golang.org/dl/go1.23.4@latest",
-                "go1.23.4 download"
-            ]
-        );
-        assert_eq!(
-            go[0].line("pwsh"),
-            "go install golang.org/dl/go1.23.4@latest; go1.23.4 download"
-        );
-        assert_eq!(
-            go[0].line("cmd.exe"),
-            "go install golang.org/dl/go1.23.4@latest & go1.23.4 download"
+            ["go run golang.org/dl/go1.23.4@latest download"]
         );
         // No full version known: go dl needs one.
         assert!(recipes(Tool::Go, "1.23", None, &[Manager::GoDl]).is_empty());

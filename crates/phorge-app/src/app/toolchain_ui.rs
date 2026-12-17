@@ -292,10 +292,21 @@ impl PhorgeApp {
             Tool::Node => self.settings.toolchains.node = exe,
         }
         self.toolchains.versions.insert(tool, version.clone());
+        // A language level above the interpreter would offer syntax it
+        // cannot run: follow the interpreter instead.
+        let mut note = String::new();
+        let level = self.settings.php.language_level.trim().to_owned();
+        if tool == Tool::Php
+            && !level.is_empty()
+            && crate::toolchains::cmp_versions(&level, &short(&version)).is_gt()
+        {
+            self.settings.php.language_level.clear();
+            note = format!(" (language level {level} → from interpreter)");
+        }
         self.settings_changed(ctx);
         // Language servers pick the new version up when they restart.
         self.start_lsp();
-        self.notify(format!("Using {} {version}", tool.name()));
+        self.notify(format!("Using {} {version}{note}", tool.name()));
     }
 }
 

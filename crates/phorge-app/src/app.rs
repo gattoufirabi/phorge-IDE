@@ -35,6 +35,7 @@ mod chrome;
 mod conflicts;
 mod database_ui;
 mod debug;
+mod docker_ui;
 mod framework_ui;
 mod installer_ui;
 mod intel;
@@ -48,6 +49,7 @@ mod toolchain_ui;
 mod ui_screens;
 #[cfg(test)]
 mod ui_tour;
+pub use docker_ui::DockerEvent;
 pub use installer_ui::InstallerEvent;
 mod wasm_plugins;
 pub use plugins::PluginDone;
@@ -180,6 +182,7 @@ pub struct PhorgeApp {
     plugin_mgr: plugin_manager::PluginManager,
     toolchains: toolchain_ui::ToolchainState,
     installer: installer_ui::InstallerState,
+    docker: docker_ui::DockerState,
     /// A command to type into the terminal once it is up.
     pending_terminal: Option<(String, PathBuf)>,
     /// The executables a running version detection was started for.
@@ -285,6 +288,7 @@ impl PhorgeApp {
             plugin_mgr: plugin_manager::PluginManager::default(),
             toolchains: toolchain_ui::ToolchainState::default(),
             installer: installer_ui::InstallerState::default(),
+            docker: docker_ui::DockerState::default(),
             pending_terminal: None,
             toolchains_snapshot: HashMap::new(),
             bottom_open: false,
@@ -1752,6 +1756,9 @@ impl PhorgeApp {
         if id.starts_with("plugin.") {
             return self.run_plugin(ctx, id);
         }
+        if self.docker_command(id) {
+            return;
+        }
         match id {
             "plugins.open_folder" => {
                 let dir = self.store.plugins_dir();
@@ -2086,6 +2093,7 @@ impl PhorgeApp {
                     self.git.apply(r);
                 }
                 TaskEvent::Installer(ev) => self.on_installer(ev),
+                TaskEvent::Docker(ev) => self.on_docker(ev),
                 TaskEvent::Toolchains { found, current } => {
                     self.on_toolchains(found, current);
                     // The PHP server may have started before the version was known.
@@ -2324,6 +2332,7 @@ impl PhorgeApp {
                     Item("view.tests"),
                     Item("view.debug"),
                     Item("view.database"),
+                    Item("view.docker"),
                     Item("view.composer"),
                     Item("view.framework"),
                 ],
@@ -2373,6 +2382,18 @@ impl PhorgeApp {
                     Item("debug.toggle_breakpoint"),
                     Item("debug.edit_breakpoint"),
                     Item("debug.add_watch"),
+                ],
+            ),
+            Sub(
+                "Docker",
+                &[
+                    Item("docker.compose_up"),
+                    Item("docker.compose_down"),
+                    Item("docker.compose_build"),
+                    Item("docker.compose_logs"),
+                    Sep,
+                    Item("docker.build"),
+                    Item("docker.refresh"),
                 ],
             ),
             Sub(
@@ -2735,6 +2756,7 @@ impl PhorgeApp {
                         ui.selectable_value(&mut self.bottom_tab, BottomTab::Tests, "Tests");
                         ui.selectable_value(&mut self.bottom_tab, BottomTab::Composer, "Composer");
                         ui.selectable_value(&mut self.bottom_tab, BottomTab::Database, "Database");
+                        ui.selectable_value(&mut self.bottom_tab, BottomTab::Docker, "Docker");
                         for (i, (_, _, title)) in self.plugin_panels().into_iter().enumerate() {
                             ui.selectable_value(
                                 &mut self.bottom_tab,
@@ -2771,6 +2793,7 @@ impl PhorgeApp {
                     BottomTab::Composer => self.composer_tab(ui),
                     BottomTab::Framework => self.framework_tab(ui),
                     BottomTab::Database => self.database_tab(ui, ctx),
+                    BottomTab::Docker => self.docker_tab(ui),
                     BottomTab::PluginPanel(i) => self.plugin_panel_tab(ui, usize::from(i)),
                     BottomTab::Tests => {
                         let file = self.docs.get(self.active).and_then(|d| d.doc.path.clone());

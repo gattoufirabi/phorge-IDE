@@ -20,7 +20,7 @@ use phorge_config::{EditorSettings, Theme};
 use phorge_core::Document;
 use phorge_core::edit::{self, EditKind, History, Sel, Transaction};
 use phorge_core::text::{LineIndex, char_to_byte};
-use phorge_syntax::{HighlightKind, HighlightSpan, OutlineItem, SyntaxTree, TemplateLang};
+use phorge_syntax::{HighlightKind, HighlightSpan, OutlineItem, SyntaxTree};
 
 use crate::theme::c32;
 
@@ -253,14 +253,14 @@ impl OpenDoc {
         if let Some(s) = self.syntax.as_mut() {
             s.update(&self.doc.text);
             self.spans = s.highlights();
-        } else if let Some(lang) = self
+        } else if let Some(spans) = self
             .doc
             .path
             .as_deref()
             .and_then(std::path::Path::file_name)
-            .and_then(|n| TemplateLang::from_file_name(&n.to_string_lossy()))
+            .and_then(|n| phorge_syntax::highlight_by_name(&n.to_string_lossy(), &self.doc.text))
         {
-            self.spans = phorge_syntax::highlight_template(&self.doc.text, lang);
+            self.spans = spans;
         }
         self.folds = compute_folds(&self.doc.text, &self.spans, &self.lines);
         self.refresh_structure();

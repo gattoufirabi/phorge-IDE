@@ -11,6 +11,8 @@ use phorge_core::{SearchHit, SearchOptions, search_in_files};
 pub enum TaskEvent {
     /// Package managers, versions and drivers for "Languages & Drivers".
     Installer(crate::app::InstallerEvent),
+    /// Docker engine state, or the result of a container/image action.
+    Docker(crate::app::DockerEvent),
     /// Installed toolchains, and the versions of the configured ones.
     Toolchains {
         found: Vec<crate::toolchains::Toolchain>,

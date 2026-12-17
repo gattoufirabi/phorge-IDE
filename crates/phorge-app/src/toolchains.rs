@@ -59,9 +59,41 @@ pub struct Toolchain {
     pub path: String,
 }
 
+/// `PHP_INI_SCAN_DIR` set for one PHP (Scoop sets it machine-wide) makes
+/// every other PHP load that PHP's ini files and extensions, with startup
+/// warnings. Drop it when running a PHP it does not belong to.
+pub fn isolate_php_ini(cmd: &mut Command, exe: &str) {
+    if let Some(scan) = std::env::var_os("PHP_INI_SCAN_DIR")
+        && scan_dir_is_foreign(&scan, Path::new(exe))
+    {
+        cmd.env_remove("PHP_INI_SCAN_DIR");
+    }
+}
+
+/// Whether none of the scan dirs lies in the PHP's own install folder.
+/// Bare commands (`php`) and Scoop shims are left alone: they are the
+/// install the variable was set for, or unknown.
+fn scan_dir_is_foreign(scan: &std::ffi::OsStr, exe: &Path) -> bool {
+    let Some(dir) = exe.parent().filter(|d| !d.as_os_str().is_empty()) else {
+        return false;
+    };
+    if dir
+        .file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case("shims"))
+    {
+        return false;
+    }
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let home = canon(dir);
+    !std::env::split_paths(scan)
+        .filter(|p| !p.as_os_str().is_empty())
+        .any(|p| canon(&p).starts_with(&home))
+}
+
 fn run(program: &str, args: &[&str]) -> Option<String> {
     let mut cmd = Command::new(program);
     cmd.args(args);
+    isolate_php_ini(&mut cmd, program);
     crate::tasks::no_window(&mut cmd);
     let out = cmd.output().ok()?;
     out.status
@@ -321,7 +353,7 @@ pub fn detect(tool: Tool) -> Vec<Toolchain> {
     found
 }
 
-fn cmp_versions(a: &str, b: &str) -> std::cmp::Ordering {
+pub(crate) fn cmp_versions(a: &str, b: &str) -> std::cmp::Ordering {
     let parts = |s: &str| {
         s.split(|c: char| !c.is_ascii_digit())
             .filter_map(|x| x.parse::<u32>().ok())
@@ -345,6 +377,19 @@ mod tests {
         v.sort_by(|a, b| cmp_versions(b, a));
         assert_eq!(v, ["8.10.0", "8.4.1", "8.3.21"]);
         assert_eq!(short("3.13.0"), "3.13");
+    }
+
+    #[test]
+    fn scan_dir_belongs_only_to_its_own_php() {
+        let scoop = Path::new("C:/scoop/apps/php83/current");
+        let scan = std::ffi::OsString::from("C:/scoop/apps/php83/current/cli/conf.d");
+        assert!(!scan_dir_is_foreign(&scan, &scoop.join("php.exe")));
+        assert!(scan_dir_is_foreign(&scan, Path::new("C:/php84/php.exe")));
+        assert!(!scan_dir_is_foreign(&scan, Path::new("php")));
+        assert!(!scan_dir_is_foreign(
+            &scan,
+            Path::new("C:/scoop/shims/php.exe")
+        ));
     }
 
     #[test]
