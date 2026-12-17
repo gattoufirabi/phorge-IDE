@@ -130,7 +130,10 @@ pub enum GitAction {
     Diff(String, bool),
     Stage(String),
     Unstage(String),
+    /// Stages every change to tracked files (`git add -u`).
     StageAll,
+    /// Adds every unversioned file too (`git add -A`).
+    AddUnversioned,
     UnstageAll,
     Commit,
     Open(String),
@@ -352,7 +355,11 @@ pub fn run(tx: &Sender<TaskEvent>, root: PathBuf, action: GitAction, message: St
                 git(&top, &["restore", "--staged", "--", &p]),
                 "Unstaged",
             )),
-            GitAction::StageAll => send(done(git(&top, &["add", "-A"]), "Staged all changes")),
+            GitAction::StageAll => send(done(git(&top, &["add", "-u"]), "Staged all changes")),
+            GitAction::AddUnversioned => send(done(
+                git(&top, &["add", "-A"]),
+                "Added all unversioned files",
+            )),
             GitAction::UnstageAll => {
                 send(done(git(&top, &["reset", "-q"]), "Unstaged all changes"))
             }
@@ -650,7 +657,15 @@ impl GitState {
         let unstaged: Vec<GitFile> = self
             .files
             .iter()
-            .filter(|f| f.unstaged() && !f.conflicted())
+            .filter(|f| f.unstaged() && !f.conflicted() && f.index != '?')
+            .cloned()
+            .collect();
+        // Untracked files, PhpStorm's "Unversioned Files": kept apart and
+        // grouped by folder so a big untracked folder doesn't flood the list.
+        let unversioned: Vec<GitFile> = self
+            .files
+            .iter()
+            .filter(|f| f.index == '?')
             .cloned()
             .collect();
         ui.columns(2, |cols| {
@@ -675,7 +690,11 @@ impl GitState {
                 {
                     *action = Some(GitAction::Commit);
                 }
-                if ui.small_button("Stage all").clicked() {
+                if ui
+                    .small_button("Stage all")
+                    .on_hover_text("Stage all changes to tracked files")
+                    .clicked()
+                {
                     *action = Some(GitAction::StageAll);
                 }
                 if ui.small_button("Unstage all").clicked() {
@@ -759,6 +778,14 @@ impl GitState {
                         }
                         ui.add_space(6.0);
                     }
+                    if !unversioned.is_empty() {
+                        unversioned_section(
+                            ui,
+                            &unversioned,
+                            self.diff.as_ref().map(|(p, ..)| p.as_str()),
+                            action,
+                        );
+                    }
                 });
             let ui = &mut cols[1];
             match &self.diff {
@@ -791,6 +818,84 @@ impl GitState {
             }
         });
     }
+}
+
+/// Untracked files, collapsed by default and grouped by folder; a folder's
+/// `+` adds everything in it.
+fn unversioned_section(
+    ui: &mut Ui,
+    files: &[GitFile],
+    selected: Option<&str>,
+    action: &mut Option<GitAction>,
+) {
+    let mut groups: std::collections::BTreeMap<&str, Vec<&GitFile>> =
+        std::collections::BTreeMap::new();
+    for f in files {
+        let dir = f.path.rsplit_once('/').map_or("", |(d, _)| d);
+        groups.entry(dir).or_default().push(f);
+    }
+    let header = egui::CollapsingHeader::new(
+        RichText::new(format!("Unversioned Files ({})", files.len())).strong(),
+    )
+    .id_salt("git-unversioned")
+    .default_open(false)
+    .show(ui, |ui| {
+        for (dir, list) in &groups {
+            let file_row = |ui: &mut Ui, f: &GitFile, action: &mut Option<GitAction>| {
+                ui.horizontal(|ui| {
+                    if ui.small_button("+").on_hover_text("Add to Git").clicked() {
+                        *action = Some(GitAction::Stage(f.path.clone()));
+                    }
+                    ui.label(RichText::new("?").monospace().color(GREEN));
+                    let name = f.path.rsplit_once('/').map_or(f.path.as_str(), |(_, n)| n);
+                    let r = ui
+                        .selectable_label(selected == Some(f.path.as_str()), name)
+                        .on_hover_text(&f.path);
+                    if r.clicked() {
+                        *action = Some(GitAction::Diff(f.path.clone(), false));
+                    }
+                    if r.double_clicked() {
+                        *action = Some(GitAction::Open(f.path.clone()));
+                    }
+                });
+            };
+            if dir.is_empty() {
+                for f in list {
+                    file_row(ui, f, action);
+                }
+                continue;
+            }
+            ui.horizontal(|ui| {
+                if ui
+                    .small_button("+")
+                    .on_hover_text(format!("Add everything in {dir}/"))
+                    .clicked()
+                {
+                    *action = Some(GitAction::Stage(format!("{dir}/")));
+                }
+                egui::CollapsingHeader::new(format!("{dir}/  ({})", list.len()))
+                    .id_salt(("git-unversioned-dir", *dir))
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        for f in list {
+                            file_row(ui, f, action);
+                        }
+                    });
+            });
+        }
+    });
+    header.header_response.on_hover_text(
+        "Files Git does not track yet. To hide them for good, add them to .gitignore.",
+    );
+    ui.horizontal(|ui| {
+        if ui
+            .small_button("Add all unversioned")
+            .on_hover_text("git add -A")
+            .clicked()
+        {
+            *action = Some(GitAction::AddUnversioned);
+        }
+    });
 }
 
 /// The diff of one file, hunk by hunk, with stage / unstage / revert buttons.
