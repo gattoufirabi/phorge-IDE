@@ -127,7 +127,7 @@ Section: devel
 Priority: optional
 Architecture: $DEBARCH
 Installed-Size: $SIZE
-Depends: libc6, libxkbcommon0, libgl1
+Depends: libc6, libxkbcommon0, libxkbcommon-x11-0, libgl1, libegl1, libwayland-client0, libwayland-egl1, libx11-6, libx11-xcb1, libxcursor1, libxrandr2, libxi6
 Recommends: php-cli, git
 Maintainer: Phorge <phorge@localhost>
 Description: Fast, customizable IDE for PHP, JavaScript, Go and Python
@@ -150,6 +150,7 @@ if [ "$APPIMAGE" = 1 ] && command -v appimagetool >/dev/null; then
   cp -r "$STAGE/bin" "$STAGE/share" "$APPDIR/usr/"
   cp "$STAGE/share/applications/phorge.desktop" "$APPDIR/"
   cp "$STAGE/share/icons/hicolor/scalable/apps/phorge.svg" "$APPDIR/phorge.svg"
+  cp "$ROOT/packaging/phorge.png" "$APPDIR/.DirIcon"
   printf '#!/bin/sh\nHERE="$(dirname "$(readlink -f "$0")")"\nexec "$HERE/usr/bin/phorge" "$@"\n' > "$APPDIR/AppRun"
   chmod 755 "$APPDIR/AppRun"
   APPIMAGE_FILE="$OUT/Phorge-$VERSION-$ARCH.AppImage"

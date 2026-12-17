@@ -37,7 +37,11 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title("Phorge")
             .with_inner_size([1400.0, 900.0])
-            .with_min_inner_size([640.0, 400.0]),
+            .with_min_inner_size([640.0, 400.0])
+            .with_icon(
+                eframe::icon_data::from_png_bytes(include_bytes!("../../../packaging/phorge.png"))
+                    .unwrap_or_default(),
+            ),
         persist_window: true,
         ..Default::default()
     };

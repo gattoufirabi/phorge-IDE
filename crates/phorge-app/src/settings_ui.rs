@@ -222,6 +222,10 @@ pub fn show(
                                         .on_hover_text("Saved in plain text in settings.toml; prefer an environment variable");
                                     ui.end_row();
                                 }
+                                ui.label("");
+                                ui.checkbox(&mut c.via_interpreter, "Connect from the project interpreter")
+                                    .on_hover_text("Runs the query bridge in the Docker container or on the SSH server set in Settings > PHP interpreter, so hosts like `db` resolve");
+                                ui.end_row();
                             });
                         });
                     }
@@ -258,6 +262,13 @@ pub fn show(
                                 ui.end_row();
                                 ui.label("Remote folder");
                                 ui.text_edit_singleline(&mut d.remote_path);
+                                ui.end_row();
+                                ui.label("Key file");
+                                ui.add(egui::TextEdit::singleline(&mut d.identity_file).hint_text("default keys / agent").desired_width(260.0))
+                                    .on_hover_text("Private key passed to ssh -i");
+                                ui.end_row();
+                                ui.label("SSH options");
+                                ui.add(egui::TextEdit::singleline(&mut d.ssh_options).hint_text("e.g. -o ProxyJump=bastion").desired_width(260.0));
                                 ui.end_row();
                                 ui.label("Project");
                                 ui.horizontal(|ui| {

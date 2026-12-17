@@ -235,6 +235,10 @@ pub struct DeployServer {
     pub excludes: Vec<String>,
     /// Upload each file when it is saved.
     pub upload_on_save: bool,
+    /// Private key file (`ssh -i`); empty: the agent / default keys.
+    pub identity_file: String,
+    /// Extra options for ssh and scp, e.g. `-o ProxyJump=bastion`.
+    pub ssh_options: String,
 }
 
 impl Default for DeployServer {
@@ -253,6 +257,8 @@ impl Default for DeployServer {
                 ".phorge".into(),
             ],
             upload_on_save: false,
+            identity_file: String::new(),
+            ssh_options: String::new(),
         }
     }
 }
@@ -294,6 +300,9 @@ pub struct DbConnection {
     pub password_env: String,
     /// A full PDO DSN; overrides driver, host, port and database.
     pub dsn: String,
+    /// Connect from the project interpreter (Docker / SSH) instead of the
+    /// local PHP, so hosts like `db` (a Compose service) resolve.
+    pub via_interpreter: bool,
 }
 
 impl Default for DbConnection {
@@ -308,6 +317,7 @@ impl Default for DbConnection {
             password: String::new(),
             password_env: String::new(),
             dsn: String::new(),
+            via_interpreter: false,
         }
     }
 }

@@ -68,6 +68,23 @@ fn ssh_opts(s: &DeployServer, port_flag: &str) -> Vec<String> {
         v.push(port_flag.into());
         v.push(s.port.to_string());
     }
+    v.extend(key_and_extra_opts(s));
+    v
+}
+
+/// `-i <key> -o IdentitiesOnly=yes` and the user's extra options.
+fn key_and_extra_opts(s: &DeployServer) -> Vec<String> {
+    let mut v = Vec::new();
+    let key = s.identity_file.trim();
+    if !key.is_empty() {
+        v.extend([
+            "-i".into(),
+            key.to_owned(),
+            "-o".into(),
+            "IdentitiesOnly=yes".into(),
+        ]);
+    }
+    v.extend(s.ssh_options.split_whitespace().map(str::to_owned));
     v
 }
 
@@ -250,7 +267,11 @@ pub fn shell_line(s: &DeployServer, quote: impl Fn(&str) -> String) -> String {
         "cd {} && exec $SHELL -l",
         sh_quote(s.remote_path.trim_end_matches('/'))
     );
-    format!("ssh -t{port} {} {}", s.host.trim(), quote(&remote))
+    let opts: String = key_and_extra_opts(s)
+        .iter()
+        .map(|o| format!(" {}", quote(o)))
+        .collect();
+    format!("ssh -t{port}{opts} {} {}", s.host.trim(), quote(&remote))
 }
 
 #[cfg(test)]
@@ -315,6 +336,122 @@ mod tests {
             shell_line(&s, |x| format!("\"{x}\"")),
             "ssh -t -p 2222 deploy@example.test \"cd '/srv/app' && exec $SHELL -l\""
         );
+        let k = DeployServer {
+            identity_file: "C:/keys/deploy".into(),
+            ssh_options: " -o ProxyJump=bastion ".into(),
+            ..s
+        };
+        let opts = ssh_opts(&k, "-P");
+        assert_eq!(
+            &opts[4..],
+            [
+                "-P",
+                "2222",
+                "-i",
+                "C:/keys/deploy",
+                "-o",
+                "IdentitiesOnly=yes",
+                "-o",
+                "ProxyJump=bastion"
+            ]
+        );
+        assert!(shell_line(&k, str::to_owned).starts_with(
+            "ssh -t -p 2222 -i C:/keys/deploy -o IdentitiesOnly=yes -o ProxyJump=bastion deploy@"
+        ));
+    }
+
+    /// End to end against a real SSH server. `PHORGE_SSH_TEST` holds
+    /// `user@host port key-file known-hosts-file remote-dir`.
+    #[test]
+    #[ignore]
+    fn live_ssh_server() {
+        let Ok(spec) = std::env::var("PHORGE_SSH_TEST") else {
+            return;
+        };
+        let f: Vec<&str> = spec.split_whitespace().collect();
+        let s = DeployServer {
+            name: "live".into(),
+            host: f[0].into(),
+            port: f[1].parse().unwrap(),
+            identity_file: f[2].into(),
+            ssh_options: format!(
+                "-o UserKnownHostsFile={} -o StrictHostKeyChecking=accept-new",
+                f[3]
+            ),
+            remote_path: f[4].into(),
+            ..DeployServer::default()
+        };
+        let root = std::env::temp_dir().join(format!("phorge-live-ssh-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for d in ["src/Http", "vendor/pkg", "node_modules/x"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        std::fs::write(root.join("src/Http/Home.php"), "<?php\necho 'v1';\n").unwrap();
+        std::fs::write(root.join("vendor/pkg/a.php"), "x").unwrap();
+        std::fs::write(root.join("node_modules/x/i.js"), "x").unwrap();
+        std::fs::write(root.join(".env"), "SECRET=1").unwrap();
+        std::fs::write(root.join("it's here.txt"), "quoted").unwrap();
+        ssh(
+            &s,
+            &format!("rm -rf {0} && mkdir -p {0}", sh_quote(&s.remote_path)),
+        )
+        .unwrap();
+
+        // Whole project: excludes stay home.
+        upload_project(&s, &root).unwrap();
+        let listing = ssh(
+            &s,
+            &format!("cd {} && find . -type f | sort", sh_quote(&s.remote_path)),
+        )
+        .unwrap();
+        assert_eq!(
+            listing.trim(),
+            "./it's here.txt\n./src/Http/Home.php",
+            "{listing}"
+        );
+
+        // One file: unchanged, then edited locally and compared.
+        let home = root.join("src/Http/Home.php");
+        assert!(
+            compare(&s, &home, "src/Http/Home.php")
+                .unwrap()
+                .contains("is the same")
+        );
+        std::fs::write(&home, "<?php\necho 'v2';\n").unwrap();
+        let diff = compare(&s, &home, "src/Http/Home.php").unwrap();
+        assert!(
+            diff.contains("-echo 'v1';") && diff.contains("+echo 'v2';"),
+            "{diff}"
+        );
+        upload(&s, &home, "src/Http/Home.php").unwrap();
+        assert!(
+            compare(&s, &home, "src/Http/Home.php")
+                .unwrap()
+                .contains("is the same")
+        );
+
+        // New nested folder is created on upload; excluded files refuse.
+        let deep = root.join("src/New/Deep.php");
+        std::fs::create_dir_all(deep.parent().unwrap()).unwrap();
+        std::fs::write(&deep, "<?php // deep").unwrap();
+        upload(&s, &deep, "src/New/Deep.php").unwrap();
+        assert!(upload(&s, &root.join(".env"), ".env").is_err());
+
+        // Download replaces the local copy with the server's.
+        ssh(
+            &s,
+            &format!(
+                "echo server > {}/src/New/Deep.php",
+                sh_quote(&s.remote_path)
+            ),
+        )
+        .unwrap();
+        download(&s, "src/New/Deep.php", &deep).unwrap();
+        assert_eq!(std::fs::read_to_string(&deep).unwrap().trim(), "server");
+        assert!(!root.join("src/New/.Deep.php.phorge-download").exists());
+
+        ssh(&s, &format!("rm -rf {}", sh_quote(&s.remote_path))).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Packs a project the way upload_project does and checks the excludes.

@@ -407,4 +407,116 @@ mod tests {
             "The Docker engine is not running."
         );
     }
+
+    /// End to end against a running copy of `examples/demo-project`
+    /// (`docker compose up -d --build` in the folder named by
+    /// `PHORGE_DOCKER_DEMO`): the panel snapshot, quick actions, the
+    /// Compose interpreter and the database bridge run in the container.
+    #[test]
+    #[ignore]
+    fn live_demo_stack() {
+        let Ok(dir) = std::env::var("PHORGE_DOCKER_DEMO") else {
+            return;
+        };
+        let root = std::path::PathBuf::from(dir);
+        let snap = snapshot();
+        assert!(snap.engine.is_ok(), "{:?}", snap.engine);
+        let text = std::fs::read_to_string(root.join("compose.yaml")).unwrap();
+        let project = compose_project(&root.join("compose.yaml"), &text);
+        let ours: Vec<&Container> = snap
+            .containers
+            .iter()
+            .filter(|c| c.project == project)
+            .collect();
+        let mut services: Vec<&str> = ours.iter().map(|c| c.service.as_str()).collect();
+        services.sort_unstable();
+        assert_eq!(services, ["app", "db", "web"], "{ours:?}");
+        assert!(ours.iter().all(|c| c.running()), "{ours:?}");
+        let web = ours.iter().find(|c| c.service == "web").unwrap();
+        assert!(web.ports.contains("8080"), "{}", web.ports);
+
+        // Quick actions: stop, then start the web container.
+        Quick::Stop(web.id.clone()).run().unwrap();
+        assert!(
+            !snapshot()
+                .containers
+                .iter()
+                .any(|c| c.id == web.id && c.running())
+        );
+        Quick::Start(web.id.clone()).run().unwrap();
+        assert!(
+            snapshot()
+                .containers
+                .iter()
+                .any(|c| c.id == web.id && c.running())
+        );
+
+        // PHP through the Compose interpreter, with paths mapped.
+        let interp = crate::interpreter::Interp::from_settings(
+            &phorge_config::InterpreterSettings {
+                kind: "docker-compose".into(),
+                service: "app".into(),
+                remote_root: "/var/www/html".into(),
+                ..Default::default()
+            },
+            Some(&root),
+        );
+        let out = interp
+            .command(
+                "php",
+                &["-r".into(), "echo PHP_VERSION, ' ', getcwd();".into()],
+                &root.join("src"),
+                &[],
+                "php",
+            )
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(
+            out.starts_with("8.3.") && out.ends_with("/var/www/html/src"),
+            "{out}"
+        );
+
+        // The database bridge in the container reaches MySQL as `db`.
+        let conn = phorge_config::DbConnection {
+            name: "demo".into(),
+            driver: "mysql".into(),
+            host: "db".into(),
+            database: "demo".into(),
+            user: "root".into(),
+            password: "secret".into(),
+            via_interpreter: true,
+            ..Default::default()
+        };
+        let conn = crate::database::resolve(&conn, Some(&root), &interp);
+        let q = |sql: &str| crate::database::call("php", &conn, "query", sql, 10);
+        // MySQL takes a while to accept connections after a fresh start.
+        let mut ready = q("select 1");
+        for _ in 0..60 {
+            if ready.is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            ready = q("select 1");
+        }
+        ready.unwrap();
+        q("drop table if exists phorge_probe").unwrap();
+        q("create table phorge_probe (id int primary key, name varchar(20))").unwrap();
+        q("insert into phorge_probe values (1, 'Ada'), (2, 'Linus')").unwrap();
+        let r =
+            crate::database::parse_query(&q("select name from phorge_probe order by id").unwrap());
+        assert_eq!(
+            r.rows,
+            vec![vec![Some("Ada".into())], vec![Some("Linus".into())]]
+        );
+        let tables = crate::database::parse_tables(
+            &crate::database::call("php", &conn, "schema", "", 0).unwrap(),
+        );
+        assert!(
+            tables
+                .iter()
+                .any(|t| t.name == "phorge_probe" && t.columns.len() == 2)
+        );
+        q("drop table phorge_probe").unwrap();
+    }
 }

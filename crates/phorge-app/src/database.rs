@@ -60,11 +60,19 @@ pub struct Resolved {
     pub dsn: String,
     pub user: String,
     pub password: String,
+    /// Run the bridge through this interpreter (not the local PHP).
+    pub interp: Option<crate::interpreter::Interp>,
 }
 
 /// Builds the DSN for a configured connection (relative SQLite paths are
-/// taken from the project root).
-pub fn resolve(c: &DbConnection, root: Option<&Path>) -> Resolved {
+/// taken from the project root). With `via_interpreter` and a non-local
+/// interpreter, the bridge runs there and SQLite paths are mapped to it.
+pub fn resolve(
+    c: &DbConnection,
+    root: Option<&Path>,
+    interp: &crate::interpreter::Interp,
+) -> Resolved {
+    let via = (c.via_interpreter && !interp.is_local()).then(|| interp.clone());
     let password = if c.password_env.trim().is_empty() {
         c.password.clone()
     } else {
@@ -80,7 +88,10 @@ pub fn resolve(c: &DbConnection, root: Option<&Path>) -> Resolved {
                     Some(r) if p.is_relative() => r.join(p),
                     _ => p,
                 };
-                format!("sqlite:{}", p.display())
+                match via.as_ref().and_then(|i| i.to_remote(&p)) {
+                    Some(remote) => format!("sqlite:{remote}"),
+                    None => format!("sqlite:{}", p.display()),
+                }
             }
             driver => {
                 let port = if c.port == 0 {
@@ -107,6 +118,7 @@ pub fn resolve(c: &DbConnection, root: Option<&Path>) -> Resolved {
         dsn,
         user: c.user.clone(),
         password,
+        interp: via,
     }
 }
 
@@ -152,6 +164,7 @@ pub fn from_env_file(root: &Path) -> Option<DbConnection> {
             database,
             user: vars.get("DB_USERNAME").cloned().unwrap_or_default(),
             password: vars.get("DB_PASSWORD").cloned().unwrap_or_default(),
+            via_interpreter: true,
             ..DbConnection::default()
         });
     }
@@ -173,6 +186,7 @@ pub fn from_env_file(root: &Path) -> Option<DbConnection> {
             name: "project (.env)".into(),
             driver: "sqlite".into(),
             database: path,
+            via_interpreter: true,
             ..DbConnection::default()
         });
     }
@@ -188,8 +202,14 @@ pub fn from_env_file(root: &Path) -> Option<DbConnection> {
         database: database.into(),
         user: user.into(),
         password: password.into(),
+        via_interpreter: true,
         ..DbConnection::default()
     })
+}
+
+/// The bridge as `php -r` code (no opening tag).
+fn bridge_inline() -> &'static str {
+    BRIDGE.trim_start().trim_start_matches("<?php")
 }
 
 fn bridge_path() -> std::io::Result<PathBuf> {
@@ -211,11 +231,28 @@ pub fn call(
     sql: &str,
     limit: usize,
 ) -> Result<Value, String> {
-    let bridge = bridge_path().map_err(|e| format!("cannot write the bridge script: {e}"))?;
-    let mut cmd = Command::new(php);
-    crate::toolchains::isolate_php_ini(&mut cmd, php);
-    cmd.arg(&bridge)
-        .stdin(Stdio::piped())
+    let mut cmd = match &conn.interp {
+        // The bridge file is local only: pass its code with `php -r`.
+        Some(interp) => {
+            let root = interp.local_root.clone();
+            interp.command(
+                php,
+                &["-r".to_owned(), bridge_inline().to_owned()],
+                &root,
+                &[],
+                php,
+            )
+        }
+        None => {
+            let bridge =
+                bridge_path().map_err(|e| format!("cannot write the bridge script: {e}"))?;
+            let mut cmd = Command::new(php);
+            crate::toolchains::isolate_php_ini(&mut cmd, php);
+            cmd.arg(&bridge);
+            cmd
+        }
+    };
+    cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     no_window(&mut cmd);
@@ -386,13 +423,82 @@ mod tests {
             ("db", 3307, "shop", "app")
         );
         assert_eq!(
-            resolve(&c, None).dsn,
+            resolve(&c, None, &Default::default()).dsn,
             "mysql:host=db;port=3307;dbname=shop;charset=utf8mb4"
         );
         std::fs::write(root.join(".env"), "DB_CONNECTION=sqlite\n").unwrap();
         let c = from_env_file(&root).unwrap();
-        assert!(resolve(&c, Some(&root)).dsn.ends_with("database.sqlite"));
+        assert!(
+            resolve(&c, Some(&root), &Default::default())
+                .dsn
+                .ends_with("database.sqlite")
+        );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn interpreter_connections_map_sqlite_paths() {
+        let root = std::env::temp_dir().join("phorge-db-interp");
+        let interp = crate::interpreter::Interp::from_settings(
+            &phorge_config::InterpreterSettings {
+                kind: "docker-compose".into(),
+                service: "app".into(),
+                remote_root: "/var/www/html".into(),
+                ..Default::default()
+            },
+            Some(&root),
+        );
+        let mut c = DbConnection {
+            driver: "sqlite".into(),
+            database: "database/database.sqlite".into(),
+            ..DbConnection::default()
+        };
+        // Off by default for hand-made connections: the local PHP runs it.
+        assert!(resolve(&c, Some(&root), &interp).interp.is_none());
+        c.via_interpreter = true;
+        let r = resolve(&c, Some(&root), &interp);
+        assert_eq!(r.dsn, "sqlite:/var/www/html/database/database.sqlite");
+        let cmd = r.interp.unwrap().command(
+            "php",
+            &["-r".into(), bridge_inline().into()],
+            &root,
+            &[],
+            "php",
+        );
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            &args[..6],
+            ["compose", "exec", "-T", "-w", "/var/www/html", "app"]
+        );
+        assert!(args[8].contains("Phorge database bridge"));
+        assert!(!args[8].contains("<?php"));
+    }
+
+    /// The bridge given to `php -r` (as in a container) answers too.
+    #[test]
+    fn inline_bridge_runs() {
+        let out = Command::new("php")
+            .arg("-r")
+            .arg(bridge_inline())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .and_then(|mut c| {
+                c.stdin.take().unwrap().write_all(b"{\"dsn\":\"sqlite::memory:\",\"action\":\"query\",\"sql\":\"select 1+1 as two\",\"limit\":5}")?;
+                c.wait_with_output()
+            });
+        let Ok(out) = out else { return }; // no PHP here
+        let v: Value = match serde_json::from_slice(&out.stdout) {
+            Ok(v) => v,
+            Err(_) => return, // PHP without pdo_sqlite
+        };
+        if v["ok"].as_bool() != Some(true) && v["drivers"].is_array() {
+            return;
+        }
+        assert_eq!(parse_query(&v).rows, vec![vec![Some("2".to_owned())]]);
     }
 
     /// Runs the real bridge against a temporary SQLite database.
@@ -415,6 +521,7 @@ mod tests {
             dsn: format!("sqlite:{}", db.display()),
             user: String::new(),
             password: String::new(),
+            interp: None,
         };
         let q = |sql: &str| call(php, &conn, "query", sql, 2).map(|v| parse_query(&v));
         assert_eq!(

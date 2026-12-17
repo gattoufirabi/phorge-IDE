@@ -21,7 +21,7 @@ Every part of the interface is configurable: themes, layout, fonts, behaviour an
 | On-demand language servers | A language server starts when you open a file it handles (PHP, TS/JS, Go, Python) and stops two minutes after its last such file is closed |
 | Language versions | The status bar shows the PHP, Python, Go or Node version of the current file (nvm, fnm, Volta and Scoop Node installs are found too; npm scripts and plugins use the chosen Node); click it to switch between the installed versions Phorge finds (PATH, Scoop, WinGet, Laragon, XAMPP, WAMP, Herd, Homebrew, `py -0`, `~/sdk/go*`), browse for another, or set PHP's language level. Runs, tests, lint, plugins and the language servers (Intelephense, Pyright, gopls) follow the choice |
 | Docker | Docker tool window: Compose files with each service's state and Up / Stop / Logs / Shell, whole-file up, down, restart, build, pull and logs; Dockerfiles with Build; containers (start, stop, restart, logs, shell, remove) and images (run, remove). Dockerfile, YAML and `.env` / INI highlighting; Dockerfile instruction and Compose key completion. Tools > Docker for the same from the palette |
-| Deployment | Settings > Deployment (SSH): servers per project with remote folder, excludes and upload on save. Tools > Deployment: upload, download or compare the current file with the server's copy, upload the whole project (tar over ssh), SSH terminal in the remote folder. Key-based login with the system `ssh`, `scp` and `tar` |
+| Deployment | Settings > Deployment (SSH): servers per project with remote folder, excludes and upload on save. Tools > Deployment: upload, download or compare the current file with the server's copy, upload the whole project (tar over ssh), SSH terminal in the remote folder. Key-based login with the system `ssh`, `scp` and `tar`; optional key file and extra ssh options (e.g. `-o ProxyJump=bastion`) |
 | Interpreters | Run PHP, tests, Composer, console commands, lint and analysis locally, in Docker Compose / Docker, or over SSH, with paths mapped both ways (PHP > Check Interpreter) |
 | Offline analysis | Live syntax errors and a structure outline (namespaces, classes, interfaces, traits, enums, methods, properties, constants) with no server needed |
 | Find & replace | In-file find bar (Ctrl+F) and replace (Ctrl+H) with case, whole-word and regex options, `$1` capture groups, live match highlighting, "n of N", F3/Shift+F3. Project-wide replace from the Find panel, with a confirmation step |
@@ -279,6 +279,10 @@ The Database panel (Alt+3) runs SQL through PHP's PDO, so it supports whatever d
 `pdo_mysql`, `pdo_pgsql`). Add connections in Settings > Database; a Laravel `DB_*` or Symfony `DATABASE_URL` in the
 project's `.env` is added automatically. Prefer `password_env` over storing a password in `settings.toml`.
 
+When the project uses a Docker / Compose or SSH interpreter, the `.env` connection is opened from there (so a host like
+`db`, a Compose service, resolves, and the container's PDO drivers are used). Tick **Connect from the project
+interpreter** to do the same for a connection you add.
+
 ## Roadmap
 
 Natural next steps:
@@ -300,3 +304,5 @@ scripts/build-linux.sh --install-deps  # dist/phorge-<version>-linux-x86_64.tar.
 ```
 
 Both build `cargo build --release --locked` for the current machine (`-Target` / `--target` to cross-compile) and write a `.sha256` next to each archive. Phorge is a single binary (plugins, themes and assets are embedded). The Linux tarball has `install.sh` (`PREFIX=~/.local` by default) and `uninstall.sh`.
+The tarball and AppImage use the system's graphics libraries: on X11 that includes `libxkbcommon-x11` (Debian / Ubuntu:
+`libxkbcommon-x11-0`), which the `.deb` installs for you.

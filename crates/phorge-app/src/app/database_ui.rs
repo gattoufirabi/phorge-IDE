@@ -46,6 +46,7 @@ impl PhorgeApp {
         Some(database::resolve(
             c,
             self.project.as_ref().map(|p| p.root.as_path()),
+            &self.interp(),
         ))
     }
 
