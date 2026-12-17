@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[build-dependencies]
+# Icon and version info in phorge.exe (used only for Windows targets).
+winresource = "0.1"
+
 [dependencies]
 phorge-core = { path = "../phorge-core" }
 phorge-syntax = { path = "../phorge-syntax" }

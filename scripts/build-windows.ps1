@@ -103,6 +103,8 @@ Compression=lzma2
 SolidCompression=yes
 ChangesEnvironment=yes
 UninstallDisplayIcon={app}\phorge.exe
+SetupIconFile=$(Join-Path $Root "packaging\windows\phorge.ico")
+WizardStyle=modern
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
