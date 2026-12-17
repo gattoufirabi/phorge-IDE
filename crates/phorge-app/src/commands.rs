@@ -74,6 +74,7 @@ commands! {
     "api.export_openapi_yaml" => "API: Export Routes as OpenAPI (YAML)…",
     "api.export_openapi_json" => "API: Export Routes as OpenAPI (JSON)…",
     "api.export_http" => "API: Export Routes as HTTP Requests File (.http)…",
+    "api.export_markdown" => "API: Export Routes as a Markdown Reference…",
     "toolchains.manage" => "Settings: Languages & Drivers (install PHP, Python, Go, Node versions and drivers)",
     "plugins.open_folder" => "Plugins: Open Plugins Folder",
     "plugins.reload" => "Plugins: Reload",

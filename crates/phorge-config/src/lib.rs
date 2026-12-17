@@ -11,8 +11,8 @@ mod theme;
 pub use keymap::{Keymap, Shortcut, default_keymap};
 pub use plugins::{
     Detect, FileIconRule, FolderIconRule, FrameworkDef, IconPack, IconStyle, LanguageDef, PanelDef,
-    Plugin, PluginCommand, PluginInput, PluginManifest, PluginOutput, SaveHook, glob_match,
-    load_icon_pack, load_plugins,
+    Plugin, PluginCommand, PluginInput, PluginManifest, PluginOutput, RouteField, RouteSource,
+    SaveHook, glob_match, load_icon_pack, load_plugins,
 };
 pub use settings::{
     DatabaseSettings, DbConnection, DebugSettings, DeployServer, DeploySettings, EditorSettings,

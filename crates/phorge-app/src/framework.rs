@@ -58,6 +58,11 @@ pub type RouteList = Result<(Vec<Route>, Option<String>), String>;
 #[derive(Debug, Clone)]
 pub enum FrameworkResult {
     Routes(RouteList),
+    /// A plugin framework's routes, by framework name.
+    PluginRoutes(
+        String,
+        Result<Vec<crate::plugin_routes::PluginRoute>, String>,
+    ),
     Commands(Result<Vec<ConsoleCommand>, String>),
     Models(Vec<Model>),
     Services(Result<Vec<Service>, String>),

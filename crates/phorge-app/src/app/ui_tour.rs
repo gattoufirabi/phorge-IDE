@@ -17,7 +17,7 @@ use crate::toolchains::Tool;
 
 /// Commands that open native dialogs, leave the app, touch the network or
 /// remotes, or start long external processes.
-const SKIP: [&str; 33] = [
+const SKIP: [&str; 34] = [
     "docker.compose_up",
     "docker.compose_down",
     "docker.compose_build",
@@ -32,6 +32,7 @@ const SKIP: [&str; 33] = [
     "api.export_openapi_yaml",
     "api.export_openapi_json",
     "api.export_http",
+    "api.export_markdown",
     "file.open",
     "file.save_as",
     "project.open",

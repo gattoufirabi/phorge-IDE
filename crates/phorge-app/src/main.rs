@@ -23,6 +23,7 @@ mod js;
 mod palette;
 mod panels;
 mod plugin_install;
+mod plugin_routes;
 mod settings_ui;
 mod tasks;
 mod terminal;

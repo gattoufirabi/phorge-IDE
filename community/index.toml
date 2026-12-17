@@ -4,19 +4,19 @@
 
 [[plugin]]
 name = "Ruby & Rails"
-description = "Ruby highlighting and icons, Rails detection, console and commands, Ruby LSP."
+description = "Ruby highlighting and icons, Rails detection, routes, console and commands, Ruby LSP."
 author = "Phorge community"
-version = "1.0.0"
+version = "1.1.0"
 source = "plugins/ruby"
-kinds = ["language", "framework", "icons"]
+kinds = ["language", "framework", "routes", "icons"]
 
 [[plugin]]
 name = "CakePHP"
-description = "CakePHP detection, its console, dev server and cache / migration commands."
+description = "CakePHP detection, routes, its console, dev server and cache / migration commands."
 author = "Phorge community"
-version = "1.0.0"
+version = "1.1.0"
 source = "plugins/cakephp"
-kinds = ["framework"]
+kinds = ["framework", "routes"]
 
 [[plugin]]
 name = "Vivid Icons"

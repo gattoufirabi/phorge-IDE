@@ -84,6 +84,10 @@ pub(super) struct FrameworkState {
     /// Frameworks defined by plugins and found in the project.
     pub(super) community: Vec<(String, phorge_config::FrameworkDef)>,
     community_args: String,
+    /// Routes of plugin frameworks, by framework name.
+    pub(super) plugin_routes:
+        std::collections::HashMap<String, Result<Vec<crate::plugin_routes::PluginRoute>, String>>,
+    plugin_routes_loading: std::collections::HashSet<String>,
 }
 
 impl FrameworkState {
@@ -130,6 +134,10 @@ impl PhorgeApp {
             FrameworkResult::Commands(c) => self.framework.commands = Some(c),
             FrameworkResult::Models(m) => self.framework.models = Some(m),
             FrameworkResult::Services(s) => self.framework.services = Some(s),
+            FrameworkResult::PluginRoutes(name, r) => {
+                self.framework.plugin_routes_loading.remove(&name);
+                self.framework.plugin_routes.insert(name, r);
+            }
             FrameworkResult::Hooks(h) => {
                 self.framework.hooks = Some(h);
                 if let Some(name) = self.framework.pending_hook.take() {
@@ -780,10 +788,40 @@ impl PhorgeApp {
 
 impl PhorgeApp {
     /// Frameworks from plugins: docs link, console box, their commands.
+    /// Reads a plugin framework's routes in the background.
+    fn load_plugin_routes(&mut self, def: &phorge_config::FrameworkDef) {
+        let Some(p) = self.project.as_ref() else {
+            return;
+        };
+        if !self
+            .framework
+            .plugin_routes_loading
+            .insert(def.name.clone())
+        {
+            return;
+        }
+        let (root, files, def, tx) = (
+            p.root.clone(),
+            p.tree.files.clone(),
+            def.clone(),
+            self.tasks_tx.clone(),
+        );
+        std::thread::spawn(move || {
+            let r = crate::plugin_routes::collect(&root, &files, &def);
+            let _ = tx.send(crate::tasks::TaskEvent::Framework(
+                FrameworkResult::PluginRoutes(def.name, r),
+            ));
+        });
+    }
+
     fn community_view(&mut self, ui: &mut Ui, root: &std::path::Path) {
         let defs = self.framework.community.clone();
         let mut run: Option<String> = None;
         let mut console: Option<String> = None;
+        let mut load: Vec<phorge_config::FrameworkDef> = Vec::new();
+        let mut export: Option<(super::api_export_ui::ExportFormat, String)> = None;
+        let mut jump: Option<(std::path::PathBuf, usize)> = None;
+        let filter = self.framework.filter.to_lowercase();
         ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -836,15 +874,116 @@ impl PhorgeApp {
                             }
                         });
                     }
+                    if !def.routes.is_empty() {
+                        let loading = self.framework.plugin_routes_loading.contains(&def.name);
+                        let routes = self.framework.plugin_routes.get(&def.name);
+                        if routes.is_none() && !loading {
+                            load.push(def.clone());
+                        }
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            let n = routes.and_then(|r| r.as_ref().ok()).map_or(0, Vec::len);
+                            ui.label(RichText::new(format!("Routes ({n})")).strong());
+                            if ui.small_button("⟳").on_hover_text("Scan again").clicked() {
+                                load.push(def.clone());
+                            }
+                            let mut pick = None;
+                            let mut all = true;
+                            super::api_export_ui::export_menu(ui, &mut all, &mut pick);
+                            if let Some(fmt) = pick {
+                                export = Some((fmt, def.name.clone()));
+                            }
+                            if loading {
+                                ui.spinner();
+                            }
+                        });
+                        match routes {
+                            None => {
+                                ui.weak("Scanning…");
+                            }
+                            Some(Err(e)) => {
+                                ui.colored_label(ui.visuals().warn_fg_color, e);
+                            }
+                            Some(Ok(rs)) if rs.is_empty() => {
+                                ui.weak("No routes found.");
+                            }
+                            Some(Ok(rs)) => {
+                                egui::Grid::new(("plugin-routes", &def.name))
+                                    .striped(true)
+                                    .num_columns(4)
+                                    .show(ui, |ui| {
+                                        for r in rs.iter().filter(|r| {
+                                            filter.is_empty()
+                                                || format!(
+                                                    "{} {} {} {}",
+                                                    r.method, r.path, r.handler, r.name
+                                                )
+                                                .to_lowercase()
+                                                .contains(&filter)
+                                        }) {
+                                            ui.label(
+                                                RichText::new(&r.method)
+                                                    .monospace()
+                                                    .color(method_color(&r.method)),
+                                            );
+                                            ui.label(RichText::new(&r.path).monospace());
+                                            ui.label(&r.handler);
+                                            match &r.file {
+                                                Some(file) => {
+                                                    let rel = file
+                                                        .strip_prefix(root)
+                                                        .unwrap_or(file)
+                                                        .display()
+                                                        .to_string()
+                                                        .replace('\\', "/");
+                                                    if ui
+                                                        .link(format!("{rel}:{}", r.line))
+                                                        .clicked()
+                                                    {
+                                                        jump = Some((file.clone(), r.line));
+                                                    }
+                                                }
+                                                None => {
+                                                    ui.weak(&r.name);
+                                                }
+                                            }
+                                            ui.end_row();
+                                        }
+                                    });
+                            }
+                        }
+                    }
                     ui.add_space(6.0);
                     ui.separator();
                 }
             });
+        for def in load {
+            self.framework.plugin_routes.remove(&def.name);
+            self.framework.plugin_routes_loading.remove(&def.name);
+            self.load_plugin_routes(&def);
+        }
+        if let Some((fmt, name)) = export {
+            self.export_plugin_api(fmt, &name);
+        }
+        if let Some((path, line)) = jump {
+            self.goto(&path, line.saturating_sub(1));
+        }
         if let Some(line) = console {
             self.run_in_terminal(line.trim().to_owned(), root.to_path_buf());
         }
         if let Some(id) = run {
             self.run_command(&ui.ctx().clone(), &id);
         }
+    }
+}
+
+/// HTTP verbs in their usual colours.
+fn method_color(m: &str) -> Color32 {
+    match m.split('|').next().unwrap_or(m) {
+        "GET" => Color32::from_rgb(0x4c, 0xaf, 0x50),
+        "POST" => Color32::from_rgb(0xff, 0x98, 0x00),
+        "PUT" | "PATCH" => Color32::from_rgb(0x21, 0x96, 0xf3),
+        "DELETE" => Color32::from_rgb(0xf4, 0x43, 0x36),
+        _ => Color32::from_rgb(0x9e, 0x9e, 0x9e),
     }
 }

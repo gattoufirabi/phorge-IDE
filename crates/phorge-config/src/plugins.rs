@@ -200,6 +200,59 @@ pub struct FrameworkDef {
     pub console: String,
     #[serde(default)]
     pub docs: String,
+    /// Where the app runs, for exported API docs (`http://localhost:8080`).
+    #[serde(default)]
+    pub base_url: String,
+    /// How to find the HTTP routes: source scans and / or commands.
+    #[serde(default)]
+    pub routes: Vec<RouteSource>,
+}
+
+/// A way to list routes: a regex over source files (`files`) or over the
+/// output of a command (`run`). Capture groups give the parts.
+///
+/// ```toml
+/// [[frameworks.routes]]
+/// files = "*.go"
+/// pattern = '\.(GET|POST|PUT|PATCH|DELETE)\(\s*"([^"]+)"\s*,\s*([\w.]+)'
+/// method = 1        # a group number, or fixed text such as "GET"
+/// path = 2
+/// handler = 3       # optional, like `name`
+/// ```
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RouteSource {
+    /// File-name glob of the sources to scan (`*.go`, `*.{js,ts}`).
+    #[serde(default)]
+    pub files: String,
+    /// A command whose output lists the routes (run in the project root).
+    #[serde(default)]
+    pub run: String,
+    pub pattern: String,
+    #[serde(default)]
+    pub method: RouteField,
+    pub path: usize,
+    #[serde(default)]
+    pub name: usize,
+    #[serde(default)]
+    pub handler: usize,
+    /// Prepended to every path found (`/api`).
+    #[serde(default)]
+    pub prefix: String,
+}
+
+/// A capture group number, or fixed text.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum RouteField {
+    Group(usize),
+    Text(String),
+}
+
+impl Default for RouteField {
+    fn default() -> Self {
+        Self::Text("GET".into())
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -413,6 +466,15 @@ pub fn load_plugins(dir: &Path) -> (Vec<Plugin>, Vec<String>) {
                     }
                 }
                 for f in &manifest.frameworks {
+                    for r in &f.routes {
+                        if r.files.trim().is_empty() == r.run.trim().is_empty() {
+                            errors.push(format!(
+                                "{}: a route source of `{}` needs either `files` or `run`",
+                                file.display(),
+                                f.name
+                            ));
+                        }
+                    }
                     if f.detect.is_empty() {
                         errors.push(format!(
                             "{}: framework `{}` has no detect rule",

@@ -1,6 +1,6 @@
 name = "Ruby & Rails"
 description = "Ruby highlighting, comments and file icons, Rails detection with its console and common commands, and the Ruby LSP."
-version = "1.0.0"
+version = "1.1.0"
 author = "Phorge community"
 license = "MIT"
 
@@ -27,7 +27,17 @@ extensions = ["rb", "rake", "gemspec", "ru"]
 name = "Rails"
 console = "bin/rails"
 docs = "https://guides.rubyonrails.org"
+base_url = "http://localhost:3000"
 detect = { files = ["bin/rails", "config/application.rb"], gem = ["rails"] }
+
+# `rails routes`: name, verb, path(.:format), controller#action.
+[[frameworks.routes]]
+run = "ruby bin/rails routes"
+pattern = '^\s*(\w*)\s+(GET|POST|PUT|PATCH|DELETE)\s+(\S+?)(?:\(\.:format\))?\s+(\S+#\S+)'
+name = 1
+method = 2
+path = 3
+handler = 4
 
 [[commands]]
 id = "server"

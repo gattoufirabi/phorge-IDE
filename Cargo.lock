@@ -2498,6 +2498,7 @@ dependencies = [
  "phorge-syntax",
  "png",
  "portable-pty",
+ "regex",
  "rfd",
  "roxmltree",
  "serde",

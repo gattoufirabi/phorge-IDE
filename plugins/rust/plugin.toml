@@ -1,6 +1,6 @@
 name = "Rust"
 description = "Rust highlighting, icons and snippets; cargo build / run / test / check / clippy / fmt; rust-analyzer; Axum, Actix Web, Rocket, Leptos and Tauri detected with their dev commands."
-version = "1.0.0"
+version = "1.1.0"
 author = "Phorge"
 license = "MIT"
 templates = ["templates.toml"]
@@ -89,17 +89,52 @@ run = "cargo update"
 [[frameworks]]
 name = "Axum"
 docs = "https://docs.rs/axum"
+base_url = "http://localhost:3000"
 detect = { cargo = ["axum"] }
+
+# .route("/users/{id}", get(show)) — the first method of a chain.
+[[frameworks.routes]]
+files = "*.rs"
+pattern = '\.route\(\s*"([^"]*)"\s*,\s*(get|post|put|patch|delete|head|options|any)\(\s*([\w:]+)'
+path = 1
+method = 2
+handler = 3
 
 [[frameworks]]
 name = "Actix Web"
 docs = "https://actix.rs/docs"
+base_url = "http://localhost:8080"
 detect = { cargo = ["actix-web"] }
+
+# #[get("/items/{id}")] above the handler.
+[[frameworks.routes]]
+files = "*.rs"
+pattern = '#\[(?:actix_web::)?(get|post|put|patch|delete|head)\(\s*"([^"]*)"[^\]]*\]\s*(?:pub\s+)?(?:async\s+)?fn\s+(\w+)'
+method = 1
+path = 2
+handler = 3
+
+# .route("/items", web::post().to(create))
+[[frameworks.routes]]
+files = "*.rs"
+pattern = '\.route\(\s*"([^"]*)"\s*,\s*web::(get|post|put|patch|delete)\(\)\.to\(\s*([\w:]+)'
+path = 1
+method = 2
+handler = 3
 
 [[frameworks]]
 name = "Rocket"
 docs = "https://rocket.rs/guide"
+base_url = "http://localhost:8000"
 detect = { cargo = ["rocket"] }
+
+# #[get("/hello/<name>")] above the handler.
+[[frameworks.routes]]
+files = "*.rs"
+pattern = '#\[(?:rocket::)?(get|post|put|patch|delete|head)\(\s*"([^"]*)"[^\]]*\]\s*(?:pub\s+)?(?:async\s+)?fn\s+(\w+)'
+method = 1
+path = 2
+handler = 3
 
 [[frameworks]]
 name = "Leptos"

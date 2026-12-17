@@ -1,6 +1,6 @@
 name = "Go Web Frameworks"
 description = "Detects Gin, Echo, Fiber, Chi, Gorilla Mux, Beego and Buffalo, with live reload (Air), Swagger docs (swag), framework commands and handler / router / middleware snippets."
-version = "1.0.0"
+version = "1.1.0"
 author = "Phorge"
 license = "MIT"
 templates = ["templates.toml"]
@@ -9,27 +9,67 @@ templates = ["templates.toml"]
 [[frameworks]]
 name = "Gin"
 docs = "https://gin-gonic.com/docs"
+base_url = "http://localhost:8080"
 detect = { go = ["github.com/gin-gonic/gin"] }
+# r.GET("/users/:id", handlers.Show) — groups' prefixes are not resolved.
+[[frameworks.routes]]
+files = "*.go"
+pattern = '\.(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD|Any)\(\s*"([^"]*)"\s*,\s*([\w.]+)'
+method = 1
+path = 2
+handler = 3
 
 [[frameworks]]
 name = "Echo"
 docs = "https://echo.labstack.com/docs"
+base_url = "http://localhost:1323"
 detect = { go = ["github.com/labstack/echo/v4", "github.com/labstack/echo"] }
+# r.GET("/users/:id", handlers.Show) — groups' prefixes are not resolved.
+[[frameworks.routes]]
+files = "*.go"
+pattern = '\.(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD|Any)\(\s*"([^"]*)"\s*,\s*([\w.]+)'
+method = 1
+path = 2
+handler = 3
 
 [[frameworks]]
 name = "Fiber"
 docs = "https://docs.gofiber.io"
+base_url = "http://localhost:3000"
 detect = { go = ["github.com/gofiber/fiber/v3", "github.com/gofiber/fiber/v2", "github.com/gofiber/fiber"] }
+# app.Get("/users/:id", handlers.Show)
+[[frameworks.routes]]
+files = "*.go"
+pattern = '\.(Get|Post|Put|Patch|Delete|Options|Head|All)\(\s*"([^"]*)"\s*,\s*([\w.]+)'
+method = 1
+path = 2
+handler = 3
 
 [[frameworks]]
 name = "Chi"
 docs = "https://go-chi.io"
+base_url = "http://localhost:3000"
 detect = { go = ["github.com/go-chi/chi/v5", "github.com/go-chi/chi"] }
+# app.Get("/users/:id", handlers.Show)
+[[frameworks.routes]]
+files = "*.go"
+pattern = '\.(Get|Post|Put|Patch|Delete|Options|Head|All)\(\s*"([^"]*)"\s*,\s*([\w.]+)'
+method = 1
+path = 2
+handler = 3
 
 [[frameworks]]
 name = "Gorilla Mux"
 docs = "https://github.com/gorilla/mux"
 detect = { go = ["github.com/gorilla/mux"] }
+
+# r.HandleFunc("/items/{id}", getItem).Methods("GET")
+[[frameworks.routes]]
+files = "*.go"
+pattern = 'HandleFunc\(\s*"([^"]*)"\s*,\s*([\w.]+)\)(?:\.Methods\(\s*"(\w+)")?'
+path = 1
+handler = 2
+method = 3
 
 [[frameworks]]
 name = "Beego"
@@ -37,11 +77,27 @@ console = "bee"
 docs = "https://beego.wiki"
 detect = { go = ["github.com/beego/beego/v2", "github.com/beego/beego"] }
 
+# web.Router("/user", &controllers.UserController{})
+[[frameworks.routes]]
+files = "*.go"
+pattern = '\b(?:web|beego)\.Router\(\s*"([^"]*)"\s*,\s*&?([\w.]+)'
+path = 1
+handler = 2
+method = "ANY"
+
 [[frameworks]]
 name = "Buffalo"
 console = "buffalo"
 docs = "https://gobuffalo.io/documentation"
+base_url = "http://localhost:3000"
 detect = { files = ["config/buffalo-app.toml"], go = ["github.com/gobuffalo/buffalo"] }
+# r.GET("/users/:id", handlers.Show) — groups' prefixes are not resolved.
+[[frameworks.routes]]
+files = "*.go"
+pattern = '\.(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD|Any)\(\s*"([^"]*)"\s*,\s*([\w.]+)'
+method = 1
+path = 2
+handler = 3
 
 # For every Go web project. Air: go install github.com/air-verse/air@latest
 [[commands]]

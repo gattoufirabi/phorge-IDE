@@ -1809,6 +1809,7 @@ impl PhorgeApp {
                 self.export_api_command(api_export_ui::ExportFormat::OpenApiJson)
             }
             "api.export_http" => self.export_api_command(api_export_ui::ExportFormat::Http),
+            "api.export_markdown" => self.export_api_command(api_export_ui::ExportFormat::Markdown),
             "toolchains.manage" => {
                 let tool = self
                     .docs

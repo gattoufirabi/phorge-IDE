@@ -323,6 +323,37 @@ pub fn openapi(title: &str, base_url: &str, routes: &[ApiRoute]) -> Value {
     })
 }
 
+/// A Markdown API reference: one table per resource.
+pub fn markdown(title: &str, base_url: &str, routes: &[ApiRoute]) -> String {
+    let mut out = format!(
+        "# {title} API\n\nBase URL: `{base_url}` · {} endpoints\n",
+        routes.len()
+    );
+    for (group, rs) in by_group(routes) {
+        out.push_str(&format!(
+            "\n## {group}\n\n| Method | Path | Parameters | Handler |\n|---|---|---|---|\n"
+        ));
+        for r in rs {
+            let params = r
+                .params()
+                .iter()
+                .map(|p| format!("`{p}`"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let handler = if r.source.is_empty() {
+                String::new()
+            } else {
+                format!("`{}`", r.source.replace('|', "\\|"))
+            };
+            out.push_str(&format!(
+                "| {} | `{}` | {params} | {handler} |\n",
+                r.method, r.path
+            ));
+        }
+    }
+    out
+}
+
 /// A `.http` requests file (JetBrains HTTP client, VS Code REST Client).
 pub fn http_file(base_url: &str, routes: &[ApiRoute]) -> String {
     let mut out = format!("@baseUrl = {base_url}\n");
@@ -605,5 +636,28 @@ mod tests {
             to_yaml(&openapi("N", "http://x", &ns)),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn markdown_reference() {
+        let r = vec![
+            ApiRoute {
+                method: "GET".into(),
+                path: "/api/users/{id}".into(),
+                name: String::new(),
+                source: "UserController@show".into(),
+            },
+            ApiRoute {
+                method: "POST".into(),
+                path: "/api/users".into(),
+                name: String::new(),
+                source: String::new(),
+            },
+        ];
+        let md = markdown("shop", "http://localhost", &r);
+        assert!(md.starts_with("# shop API"));
+        assert!(md.contains("## users"));
+        assert!(md.contains("| GET | `/api/users/{id}` | `id` | `UserController@show` |"));
+        assert!(md.contains("| POST | `/api/users` |  |  |"));
     }
 }

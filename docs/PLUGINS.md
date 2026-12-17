@@ -129,6 +129,42 @@ run = "bin/rails routes"
 framework = "Rails"
 ```
 
+### Routes and API docs
+
+A framework can list its HTTP routes. Each route source is a regular expression (Rust `regex` syntax, multi-line
+mode) run either over the project's source files or over a command's output. Capture groups give the parts:
+
+```toml
+[[frameworks]]
+name = "Gin"
+base_url = "http://localhost:8080"      # used in exported docs
+detect = { go = ["github.com/gin-gonic/gin"] }
+
+# From the sources: r.GET("/users/:id", handlers.Show)
+[[frameworks.routes]]
+files = "*.go"                          # file-name glob (the project tree, .gitignore respected)
+pattern = '\.(GET|POST|PUT|PATCH|DELETE|Any)\(\s*"([^"]*)"\s*,\s*([\w.]+)'
+method = 1                              # a group number, or fixed text: method = "GET"
+path = 2
+handler = 3                             # optional; name = <group> too
+prefix = ""                             # optional, prepended to every path
+
+# Or from a tool: `rails routes` prints one route per line.
+[[frameworks.routes]]
+run = "ruby bin/rails routes"
+pattern = '^\s*(\w*)\s+(GET|POST|PUT|PATCH|DELETE)\s+(\S+?)(?:\(\.:format\))?\s+(\S+#\S+)'
+name = 1
+method = 2
+path = 3
+handler = 4
+```
+
+Parameters are normalised to `{name}` whatever the framework writes (`:id`, `<id>`, `<int:id>`, `*rest`, `{id}`).
+Methods `ANY` / `All` / empty mean any method. The framework view lists the routes: filter them, click one to jump to
+its declaration, and use **Export ▾** for a Postman collection, OpenAPI 3 (YAML / JSON), a `.http` file or a Markdown
+API reference. The **API: Export Routes…** commands work the same in these projects. Route rules ship for Gin, Echo, Fiber, Chi,
+Gorilla Mux, Beego, Buffalo, Axum, Actix Web, Rocket, Rails and CakePHP: copy one as a starting point.
+
 ## Commands, snippets and WebAssembly
 
 See the **Plugins** section of the [README](../README.md#plugins) for `[[commands]]` (placeholders, input and output

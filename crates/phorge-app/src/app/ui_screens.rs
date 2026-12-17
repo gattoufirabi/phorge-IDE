@@ -769,6 +769,20 @@ fn ui_screens() {
             .is_some(),
         "Axum commands show in the framework view",
     );
+    for _ in 0..20 {
+        if ui.find("Routes (1)").is_some() {
+            break;
+        }
+        ui.settle(0.25);
+    }
+    ui.check(
+        ui.find("Routes (1)").is_some(),
+        "the Axum route is found in main.rs",
+    );
+    ui.check(
+        ui.find("src/main.rs:6").is_some(),
+        "the route links to its line",
+    );
     ui.shot("30-rust-axum");
 
     println!("\n==== UI screens: {} problem(s) ====", ui.problems.len());

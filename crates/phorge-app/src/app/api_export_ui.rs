@@ -12,14 +12,16 @@ pub(super) enum ExportFormat {
     OpenApiYaml,
     OpenApiJson,
     Http,
+    Markdown,
 }
 
 impl ExportFormat {
-    const ALL: [ExportFormat; 4] = [
+    const ALL: [ExportFormat; 5] = [
         Self::Postman,
         Self::OpenApiYaml,
         Self::OpenApiJson,
         Self::Http,
+        Self::Markdown,
     ];
 
     fn label(self) -> &'static str {
@@ -28,6 +30,7 @@ impl ExportFormat {
             Self::OpenApiYaml => "OpenAPI 3 (YAML)…",
             Self::OpenApiJson => "OpenAPI 3 (JSON)…",
             Self::Http => "HTTP requests file (.http)…",
+            Self::Markdown => "API reference (Markdown)…",
         }
     }
 
@@ -37,6 +40,7 @@ impl ExportFormat {
             Self::OpenApiYaml => "openapi.yaml".into(),
             Self::OpenApiJson => "openapi.json".into(),
             Self::Http => "api.http".into(),
+            Self::Markdown => "API.md".into(),
         }
     }
 }
@@ -98,10 +102,57 @@ impl PhorgeApp {
         let next =
             self.framework.kind.is_none() && self.framework.js == Some(crate::js::JsKind::Next);
         if self.framework.kind.is_none() && !next {
-            return self.notify("API export needs a Laravel, Symfony or Next.js project".into());
+            // A framework from a plugin with route rules.
+            if let Some(name) = self
+                .framework
+                .community
+                .iter()
+                .find(|(_, d)| !d.routes.is_empty())
+                .map(|(_, d)| d.name.clone())
+            {
+                return self.export_plugin_api(fmt, &name);
+            }
+            return self.notify(
+                "API export needs a Laravel, Symfony or Next.js project, or a plugin framework with routes".into(),
+            );
         }
         let all = self.framework.export_all;
         self.export_api(fmt, next, all);
+    }
+
+    /// Exports the routes a plugin framework found (they are read now if
+    /// the view has not loaded them yet).
+    pub(super) fn export_plugin_api(&mut self, fmt: ExportFormat, framework: &str) {
+        let Some(project) = self.project.as_ref() else {
+            return;
+        };
+        let (root, files) = (project.root.clone(), project.tree.files.clone());
+        let Some(def) = self
+            .framework
+            .community
+            .iter()
+            .find(|(_, d)| d.name == framework)
+            .map(|(_, d)| d.clone())
+        else {
+            return;
+        };
+        let routes = match self.framework.plugin_routes.get(framework) {
+            Some(Ok(r)) => r.clone(),
+            _ => match crate::plugin_routes::collect(&root, &files, &def) {
+                Ok(r) => r,
+                Err(e) => return self.notify(format!("Export failed: {e}")),
+            },
+        };
+        let api = api_export::from_framework(&crate::plugin_routes::to_api(&routes, &root), false);
+        if api.is_empty() {
+            return self.notify(format!("No {framework} routes to export"));
+        }
+        let base = if def.base_url.trim().is_empty() {
+            "http://localhost:8080".to_owned()
+        } else {
+            def.base_url.trim().trim_end_matches('/').to_owned()
+        };
+        self.write_export(fmt, &root, api, base);
     }
 
     pub(super) fn export_api(&mut self, fmt: ExportFormat, next: bool, all: bool) {
@@ -113,10 +164,21 @@ impl PhorgeApp {
             Ok(r) => r,
             Err(e) => return self.notify(format!("Export failed: {e}")),
         };
+        let base = api_export::base_url(&root, next);
+        self.write_export(fmt, &root, routes, base);
+    }
+
+    /// Renders `routes` in `fmt`, asks where to save, opens the result.
+    fn write_export(
+        &mut self,
+        fmt: ExportFormat,
+        root: &std::path::Path,
+        routes: Vec<ApiRoute>,
+        base: String,
+    ) {
         let name = root
             .file_name()
             .map_or_else(|| "api".to_owned(), |n| n.to_string_lossy().into_owned());
-        let base = api_export::base_url(&root, next);
         let text = match fmt {
             ExportFormat::Postman => pretty(&api_export::postman(&name, &base, &routes)),
             ExportFormat::OpenApiJson => pretty(&api_export::openapi(&name, &base, &routes)),
@@ -124,10 +186,11 @@ impl PhorgeApp {
                 api_export::to_yaml(&api_export::openapi(&name, &base, &routes))
             }
             ExportFormat::Http => api_export::http_file(&base, &routes),
+            ExportFormat::Markdown => api_export::markdown(&name, &base, &routes),
         };
         let Some(path) = super::FileDialog::new()
             .set_title(fmt.label().trim_end_matches('…'))
-            .set_directory(&root)
+            .set_directory(root)
             .set_file_name(fmt.file_name(&name))
             .save_file()
         else {
