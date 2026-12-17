@@ -78,6 +78,8 @@ commands! {
     "plugins.reload" => "Plugins: Reload",
     "view.database" => "View: Database",
     "view.docker" => "View: Docker",
+    "git.compare_branch" => "Git: Compare File with Branch or Revision…",
+    "git.file_history" => "Git: Show File History",
     "docker.refresh" => "Docker: Refresh",
     "docker.compose_up" => "Docker: Compose Up",
     "docker.compose_down" => "Docker: Compose Down",

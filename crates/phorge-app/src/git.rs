@@ -70,6 +70,10 @@ pub enum GitResult {
         hash: String,
         text: String,
     },
+    Compared {
+        title: String,
+        text: String,
+    },
     /// The committed text of a file (`None`: untracked or not in a repo).
     Base {
         path: PathBuf,
@@ -92,6 +96,8 @@ pub enum GitView {
     #[default]
     Changes,
     Log,
+    /// The current file against a branch or revision, or its history.
+    Compare,
 }
 
 #[derive(Default)]
@@ -122,6 +128,10 @@ pub struct GitState {
     pub blame: HashMap<PathBuf, Vec<String>>,
     /// Requests in flight (so a frame does not ask twice).
     pub requested: std::collections::HashSet<String>,
+    /// File compared (Compare view), the revision, and the result.
+    pub compare_path: Option<PathBuf>,
+    pub compare_rev: String,
+    pub compared: Option<(String, String)>,
 }
 
 /// What the user asked for in the panel this frame.
@@ -155,6 +165,13 @@ pub enum GitAction {
     },
     Base(PathBuf),
     Blame(PathBuf),
+    /// `git diff <rev> -- file`: the file's changes since a branch/revision.
+    Compare {
+        path: PathBuf,
+        rev: String,
+    },
+    /// `git log --follow -p -- file`.
+    History(PathBuf),
 }
 
 /// Runs git with `input` on stdin.
@@ -427,6 +444,39 @@ pub fn run(tx: &Sender<TaskEvent>, root: PathBuf, action: GitAction, message: St
                 .unwrap_or_else(|e| e);
                 return send(GitResult::Show { hash, text });
             }
+            GitAction::Compare { path, rev } => {
+                let rel = rel_path(&top, &path);
+                let text = match git(&top, &["diff", &rev, "--", &rel]) {
+                    Ok(t) if t.trim().is_empty() => Ok(format!("No changes since {rev}.")),
+                    other => other,
+                }
+                .unwrap_or_else(|e| e);
+                return send(GitResult::Compared {
+                    title: format!("{rel}  ↔  {rev}"),
+                    text,
+                });
+            }
+            GitAction::History(path) => {
+                let rel = rel_path(&top, &path);
+                let text = git(
+                    &top,
+                    &[
+                        "log",
+                        "--follow",
+                        "-p",
+                        "-n",
+                        "50",
+                        "--format=commit %h  %an  %ar%n    %s",
+                        "--",
+                        &rel,
+                    ],
+                )
+                .unwrap_or_else(|e| e);
+                return send(GitResult::Compared {
+                    title: format!("History of {rel}"),
+                    text,
+                });
+            }
             GitAction::Base(path) => {
                 let (dir, name) = (
                     path.parent().unwrap_or(&root),
@@ -509,6 +559,7 @@ impl GitState {
                 self.log = l;
             }
             GitResult::Show { hash, text } => self.shown = Some((hash, text)),
+            GitResult::Compared { title, text } => self.compared = Some((title, text)),
             GitResult::Base { path, text } => {
                 self.bases.insert(path, text);
             }
@@ -590,6 +641,9 @@ impl GitState {
             ui.separator();
             ui.selectable_value(&mut self.view, GitView::Changes, "Changes");
             ui.selectable_value(&mut self.view, GitView::Log, "Log");
+            if self.compare_path.is_some() {
+                ui.selectable_value(&mut self.view, GitView::Compare, "Compare");
+            }
             if self.view == GitView::Log
                 && self.log.is_empty()
                 && action.is_none()
@@ -612,8 +666,70 @@ impl GitState {
         match self.view {
             GitView::Changes => self.changes_ui(ui, &mut action),
             GitView::Log => self.log_ui(ui, &mut action),
+            GitView::Compare => self.compare_ui(ui, &mut action),
         }
         action
+    }
+
+    fn compare_ui(&mut self, ui: &mut Ui, action: &mut Option<GitAction>) {
+        let Some(path) = self.compare_path.clone() else {
+            return;
+        };
+        ui.horizontal(|ui| {
+            ui.label("Compare with");
+            let shown = if self.compare_rev.is_empty() {
+                "choose…".to_owned()
+            } else {
+                self.compare_rev.clone()
+            };
+            egui::ComboBox::from_id_salt("git-compare-rev")
+                .selected_text(shown)
+                .show_ui(ui, |ui| {
+                    if self.branches.is_empty() && self.requested.insert("branches".into()) {
+                        *action = Some(GitAction::Branches);
+                    }
+                    let fixed = ["HEAD", "HEAD~1", "HEAD~5"].map(str::to_owned);
+                    for rev in fixed.iter().chain(self.branches.iter()) {
+                        if ui.selectable_label(*rev == self.compare_rev, rev).clicked() {
+                            self.compare_rev = rev.clone();
+                            *action = Some(GitAction::Compare {
+                                path: path.clone(),
+                                rev: rev.clone(),
+                            });
+                        }
+                    }
+                });
+            ui.add(
+                egui::TextEdit::singleline(&mut self.compare_rev)
+                    .hint_text("or a commit / tag")
+                    .desired_width(140.0),
+            );
+            if ui.button("Compare").clicked() && !self.compare_rev.trim().is_empty() {
+                *action = Some(GitAction::Compare {
+                    path: path.clone(),
+                    rev: self.compare_rev.trim().to_owned(),
+                });
+            }
+            if ui.button("History").clicked() {
+                *action = Some(GitAction::History(path.clone()));
+            }
+            ui.checkbox(&mut self.side_by_side, "Side by side");
+        });
+        ui.separator();
+        match &self.compared {
+            None => {
+                ui.weak("Pick a branch, revision or History.");
+            }
+            Some((title, text)) => {
+                ui.label(RichText::new(title).strong());
+                let d = crate::diff::FileDiff::parse(text);
+                if d.has_patch_header() && !text.starts_with("commit ") {
+                    read_only_hunks(ui, &d, self.side_by_side);
+                } else {
+                    diff_view(ui, text, "git-compare");
+                }
+            }
+        }
     }
 
     fn log_ui(&mut self, ui: &mut Ui, action: &mut Option<GitAction>) {
@@ -913,8 +1029,6 @@ fn hunk_view(
         return diff_view(ui, text, "git-diff");
     }
     let mono = |s: &str, c: Color32| RichText::new(s).monospace().color(c);
-    let bg_red = RED.gamma_multiply(0.18);
-    let bg_green = GREEN.gamma_multiply(0.18);
     ScrollArea::both()
         .id_salt("git-hunks")
         .auto_shrink([false, false])
@@ -967,36 +1081,7 @@ fn hunk_view(
                     }
                 });
                 if side_by_side {
-                    egui::Grid::new(("sbs", i))
-                        .num_columns(4)
-                        .spacing([6.0, 0.0])
-                        .show(ui, |ui| {
-                            for row in crate::diff::side_by_side(h) {
-                                for (cell, kind) in
-                                    [(&row.left, row.left_kind), (&row.right, row.right_kind)]
-                                {
-                                    let (bg, fg) = match kind {
-                                        crate::diff::Side::Removed => (bg_red, RED),
-                                        crate::diff::Side::Added => (bg_green, GREEN),
-                                        _ => (Color32::TRANSPARENT, ui.visuals().text_color()),
-                                    };
-                                    match cell {
-                                        Some((n, t)) => {
-                                            ui.label(mono(
-                                                &n.to_string(),
-                                                ui.visuals().weak_text_color(),
-                                            ));
-                                            ui.label(mono(t, fg).background_color(bg));
-                                        }
-                                        None => {
-                                            ui.label("");
-                                            ui.label("");
-                                        }
-                                    }
-                                }
-                                ui.end_row();
-                            }
-                        });
+                    sbs_grid(ui, h, ("sbs", i));
                 } else {
                     for line in &h.lines {
                         let c = match line.as_bytes().first() {
@@ -1010,6 +1095,99 @@ fn hunk_view(
                 ui.add_space(8.0);
             }
         });
+}
+
+/// A hunk as two columns; in replaced lines the changed words are marked.
+fn sbs_grid(ui: &mut Ui, h: &crate::diff::Hunk, id: impl std::hash::Hash) {
+    use crate::diff::Side;
+    let weak = ui.visuals().weak_text_color();
+    let text_color = ui.visuals().text_color();
+    let font = egui::TextStyle::Monospace.resolve(ui.style());
+    egui::Grid::new(id)
+        .num_columns(4)
+        .spacing([6.0, 0.0])
+        .show(ui, |ui| {
+            for row in crate::diff::side_by_side(h) {
+                let words = match (&row.left, &row.right, row.left_kind, row.right_kind) {
+                    (Some((_, l)), Some((_, r)), Side::Removed, Side::Added) => {
+                        Some(crate::diff::word_changes(l, r))
+                    }
+                    _ => None,
+                };
+                for (n, (cell, kind)) in [(&row.left, row.left_kind), (&row.right, row.right_kind)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let (fg, base) = match kind {
+                        Side::Removed => (RED, RED),
+                        Side::Added => (GREEN, GREEN),
+                        _ => (text_color, Color32::TRANSPARENT),
+                    };
+                    let Some((line_no, t)) = cell else {
+                        ui.label("");
+                        ui.label("");
+                        continue;
+                    };
+                    ui.label(RichText::new(line_no.to_string()).monospace().color(weak));
+                    let marks = words.as_ref().map(|(d, i)| if n == 0 { d } else { i });
+                    let mut job = egui::text::LayoutJob::default();
+                    let fmt = |strong: bool| egui::TextFormat {
+                        font_id: font.clone(),
+                        color: fg,
+                        background: if base == Color32::TRANSPARENT {
+                            base
+                        } else {
+                            base.gamma_multiply(if strong { 0.5 } else { 0.18 })
+                        },
+                        ..Default::default()
+                    };
+                    let mut at = 0;
+                    for r in marks.into_iter().flatten() {
+                        job.append(&t[at..r.start], 0.0, fmt(false));
+                        job.append(&t[r.clone()], 0.0, fmt(true));
+                        at = r.end;
+                    }
+                    job.append(&t[at..], 0.0, fmt(false));
+                    ui.label(job);
+                }
+                ui.end_row();
+            }
+        });
+}
+
+/// Hunks without stage/revert buttons (comparisons with other revisions).
+fn read_only_hunks(ui: &mut Ui, d: &crate::diff::FileDiff, side_by_side: bool) {
+    ScrollArea::both()
+        .id_salt("git-compare-hunks")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for (i, h) in d.hunks.iter().enumerate() {
+                ui.label(RichText::new(&h.header).monospace().color(BLUE));
+                if side_by_side {
+                    sbs_grid(ui, h, ("cmp", i));
+                } else {
+                    for line in &h.lines {
+                        let c = match line.as_bytes().first() {
+                            Some(b'+') => GREEN,
+                            Some(b'-') => RED,
+                            _ => ui.visuals().text_color(),
+                        };
+                        ui.label(RichText::new(line).monospace().color(c));
+                    }
+                }
+                ui.add_space(8.0);
+            }
+        });
+}
+
+/// A path relative to the repository top, with `/` separators.
+fn rel_path(top: &Path, path: &Path) -> String {
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let (top, path) = (canon(top), canon(path));
+    path.strip_prefix(&top)
+        .unwrap_or(&path)
+        .to_string_lossy()
+        .replace('\\', "/")
 }
 
 fn diff_view(ui: &mut Ui, text: &str, salt: &str) {

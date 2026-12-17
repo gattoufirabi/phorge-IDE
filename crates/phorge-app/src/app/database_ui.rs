@@ -22,6 +22,9 @@ pub(super) struct DbState {
     result: Option<(String, Result<QueryResult, String>)>,
     history: Vec<String>,
     filter: String,
+    /// Result column sorted on, and whether descending.
+    sort: Option<(usize, bool)>,
+    result_filter: String,
 }
 
 impl PhorgeApp {
@@ -125,6 +128,7 @@ impl PhorgeApp {
                 {
                     self.db.schema = None;
                 }
+                self.db.sort = None;
                 self.db.result = Some((sql, result));
             }
         }
@@ -154,6 +158,7 @@ impl PhorgeApp {
             && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
         let mut run: Option<String> = None;
         let mut reload = false;
+        let mut export: Option<Export> = None;
         ui.horizontal(|ui| {
             egui::ComboBox::from_id_salt("db-conn")
                 .selected_text(&current)
@@ -196,8 +201,8 @@ impl PhorgeApp {
                     None => format!("{}{} row(s)", r.rows.len(), if r.more { "+" } else { "" }),
                 };
                 ui.weak(format!("{what} · {} ms", r.ms));
-                if r.affected.is_none() && ui.small_button("Copy CSV").clicked() {
-                    ui.ctx().copy_text(to_csv(r));
+                if r.affected.is_none() {
+                    export = export_menu(ui);
                 }
             }
         });
@@ -304,9 +309,35 @@ impl PhorgeApp {
                 Some((_, Err(e))) => {
                     ui.colored_label(ui.visuals().error_fg_color, e);
                 }
-                Some((_, Ok(r))) => results_grid(ui, r),
+                Some((_, Ok(r))) => {
+                    results_grid(ui, r, &mut self.db.sort, &mut self.db.result_filter);
+                }
             }
         });
+        if let (Some(e), Some((sql, Ok(r)))) = (export, &self.db.result) {
+            let table = table_of(sql).unwrap_or_else(|| "table_name".into());
+            let view = sorted_view(r, self.db.sort, &self.db.result_filter);
+            let (text, ext) = match e {
+                Export::CopyCsv | Export::SaveCsv => (to_csv(r, &view), "csv"),
+                Export::CopyJson | Export::SaveJson => (to_json(r, &view), "json"),
+                Export::CopyInserts => (to_inserts(r, &view, &table), "sql"),
+                Export::CopyMarkdown => (to_markdown(r, &view), "md"),
+            };
+            if matches!(e, Export::SaveCsv | Export::SaveJson) {
+                if let Some(path) = super::FileDialog::new()
+                    .set_file_name(format!("{table}.{ext}"))
+                    .save_file()
+                {
+                    match std::fs::write(&path, text) {
+                        Ok(()) => self.notify(format!("Saved {}", path.display())),
+                        Err(e) => self.notify(format!("Could not save: {e}")),
+                    }
+                }
+            } else {
+                ctx.copy_text(text);
+                self.notify(format!("Copied {} row(s)", view.len()));
+            }
+        }
         if let Some(t) = open_table {
             let sql = format!("SELECT * FROM {} LIMIT 100", self.db_quote(&t));
             self.db.console = sql.clone();
@@ -318,24 +349,123 @@ impl PhorgeApp {
     }
 }
 
-fn results_grid(ui: &mut Ui, r: &QueryResult) {
+#[derive(Clone, Copy)]
+enum Export {
+    CopyCsv,
+    CopyJson,
+    CopyInserts,
+    CopyMarkdown,
+    SaveCsv,
+    SaveJson,
+}
+
+fn export_menu(ui: &mut Ui) -> Option<Export> {
+    let mut out = None;
+    ui.menu_button("Export ▾", |ui| {
+        for (label, e) in [
+            ("Copy as CSV", Export::CopyCsv),
+            ("Copy as JSON", Export::CopyJson),
+            ("Copy as SQL INSERTs", Export::CopyInserts),
+            ("Copy as Markdown table", Export::CopyMarkdown),
+            ("Save as CSV…", Export::SaveCsv),
+            ("Save as JSON…", Export::SaveJson),
+        ] {
+            if ui.button(label).clicked() {
+                out = Some(e);
+                ui.close();
+            }
+        }
+    });
+    out
+}
+
+/// Row indices shown: filtered by `filter` (any cell contains it), sorted
+/// on a column (numbers numerically, NULLs first).
+fn sorted_view(r: &QueryResult, sort: Option<(usize, bool)>, filter: &str) -> Vec<usize> {
+    let f = filter.to_lowercase();
+    let mut view: Vec<usize> = (0..r.rows.len())
+        .filter(|&i| {
+            f.is_empty()
+                || r.rows[i]
+                    .iter()
+                    .flatten()
+                    .any(|v| v.to_lowercase().contains(&f))
+        })
+        .collect();
+    if let Some((col, desc)) = sort {
+        let key = |i: &usize| r.rows[*i].get(col).cloned().flatten();
+        view.sort_by(|a, b| {
+            let (x, y) = (key(a), key(b));
+            let o = match (&x, &y) {
+                (None, None) => std::cmp::Ordering::Equal,
+                (None, _) => std::cmp::Ordering::Less,
+                (_, None) => std::cmp::Ordering::Greater,
+                (Some(x), Some(y)) => match (x.parse::<f64>(), y.parse::<f64>()) {
+                    (Ok(p), Ok(q)) => p.total_cmp(&q),
+                    _ => x.to_lowercase().cmp(&y.to_lowercase()),
+                },
+            };
+            if desc { o.reverse() } else { o }
+        });
+    }
+    view
+}
+
+fn results_grid(
+    ui: &mut Ui,
+    r: &QueryResult,
+    sort: &mut Option<(usize, bool)>,
+    filter: &mut String,
+) {
     if r.columns.is_empty() {
         ui.label(format!("{} row(s) affected", r.affected.unwrap_or(0)));
         return;
     }
+    ui.add(
+        egui::TextEdit::singleline(filter)
+            .hint_text("filter rows")
+            .desired_width(200.0),
+    );
+    let view = sorted_view(r, *sort, filter);
     ScrollArea::both()
         .id_salt("db-results")
         .auto_shrink([false, false])
         .show(ui, |ui| {
             egui::Grid::new("db-grid")
                 .striped(true)
-                .num_columns(r.columns.len())
+                .num_columns(r.columns.len() + 1)
                 .show(ui, |ui| {
-                    for c in &r.columns {
-                        ui.label(RichText::new(c).strong());
+                    ui.weak("#");
+                    for (i, c) in r.columns.iter().enumerate() {
+                        let arrow = match *sort {
+                            Some((s, false)) if s == i => " ▲",
+                            Some((s, true)) if s == i => " ▼",
+                            _ => "",
+                        };
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new(format!("{c}{arrow}")).strong())
+                                    .frame(false),
+                            )
+                            .on_hover_text("Sort")
+                            .clicked()
+                        {
+                            *sort = match *sort {
+                                Some((s, false)) if s == i => Some((i, true)),
+                                Some((s, true)) if s == i => None,
+                                _ => Some((i, false)),
+                            };
+                        }
                     }
                     ui.end_row();
-                    for row in &r.rows {
+                    for &ri in &view {
+                        let row = &r.rows[ri];
+                        ui.weak((ri + 1).to_string()).context_menu(|ui| {
+                            if ui.button("Copy row as JSON").clicked() {
+                                ui.ctx().copy_text(to_json(r, &[ri]));
+                                ui.close();
+                            }
+                        });
                         for cell in row {
                             match cell {
                                 None => {
@@ -362,6 +492,10 @@ fn results_grid(ui: &mut Ui, r: &QueryResult) {
                                             ui.ctx().copy_text(v.clone());
                                             ui.close();
                                         }
+                                        if ui.button("Copy row as JSON").clicked() {
+                                            ui.ctx().copy_text(to_json(r, &[ri]));
+                                            ui.close();
+                                        }
                                     });
                                 }
                             }
@@ -375,7 +509,15 @@ fn results_grid(ui: &mut Ui, r: &QueryResult) {
         });
 }
 
-fn to_csv(r: &QueryResult) -> String {
+/// The table a `SELECT … FROM x` reads, for INSERT exports.
+fn table_of(sql: &str) -> Option<String> {
+    let lower = sql.to_lowercase();
+    let at = lower.find(" from ")? + 6;
+    let name = sql[at..].split_whitespace().next()?;
+    Some(name.trim_end_matches(';').to_owned())
+}
+
+fn to_csv(r: &QueryResult, view: &[usize]) -> String {
     let field = |s: &str| {
         if s.contains([',', '"', '\n']) {
             format!("\"{}\"", s.replace('"', "\"\""))
@@ -390,9 +532,10 @@ fn to_csv(r: &QueryResult) -> String {
         .collect::<Vec<_>>()
         .join(",");
     out.push('\n');
-    for row in &r.rows {
+    for &i in view {
         out.push_str(
-            &row.iter()
+            &r.rows[i]
+                .iter()
                 .map(|c| c.as_deref().map(field).unwrap_or_default())
                 .collect::<Vec<_>>()
                 .join(","),
@@ -400,4 +543,124 @@ fn to_csv(r: &QueryResult) -> String {
         out.push('\n');
     }
     out
+}
+
+fn to_json(r: &QueryResult, view: &[usize]) -> String {
+    let rows: Vec<serde_json::Value> = view
+        .iter()
+        .map(|&i| {
+            let obj: serde_json::Map<String, serde_json::Value> = r
+                .columns
+                .iter()
+                .zip(&r.rows[i])
+                .map(|(c, v)| {
+                    (
+                        c.clone(),
+                        v.as_ref().map_or(serde_json::Value::Null, |s| {
+                            serde_json::Value::String(s.clone())
+                        }),
+                    )
+                })
+                .collect();
+            serde_json::Value::Object(obj)
+        })
+        .collect();
+    let v = if view.len() == 1 && rows.len() == 1 {
+        rows[0].clone()
+    } else {
+        serde_json::Value::Array(rows)
+    };
+    serde_json::to_string_pretty(&v).unwrap_or_default()
+}
+
+fn to_inserts(r: &QueryResult, view: &[usize], table: &str) -> String {
+    let cols = r.columns.join(", ");
+    view.iter()
+        .map(|&i| {
+            let vals: Vec<String> = r.rows[i]
+                .iter()
+                .map(|v| match v {
+                    None => "NULL".to_owned(),
+                    Some(s) if is_sql_number(s) => s.clone(),
+                    Some(s) => format!("'{}'", s.replace('\'', "''")),
+                })
+                .collect();
+            format!("INSERT INTO {table} ({cols}) VALUES ({});", vals.join(", "))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A plain number (not `007` or `1e5`, which are kept as strings).
+fn is_sql_number(s: &str) -> bool {
+    let digits = s.strip_prefix('-').unwrap_or(s);
+    let (int, frac) = digits.split_once('.').unwrap_or((digits, "0"));
+    !int.is_empty()
+        && int.bytes().all(|b| b.is_ascii_digit())
+        && frac.bytes().all(|b| b.is_ascii_digit())
+        && !frac.is_empty()
+        && (int == "0" || !int.starts_with('0'))
+}
+
+fn to_markdown(r: &QueryResult, view: &[usize]) -> String {
+    let esc = |s: &str| s.replace('|', "\\|").replace('\n', " ");
+    let mut out = format!(
+        "| {} |\n",
+        r.columns
+            .iter()
+            .map(|c| esc(c))
+            .collect::<Vec<_>>()
+            .join(" | ")
+    );
+    out.push_str(&format!("|{}\n", " --- |".repeat(r.columns.len())));
+    for &i in view {
+        let cells: Vec<String> = r.rows[i]
+            .iter()
+            .map(|v| v.as_deref().map_or_else(|| "NULL".to_owned(), esc))
+            .collect();
+        out.push_str(&format!("| {} |\n", cells.join(" | ")));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn result() -> QueryResult {
+        QueryResult {
+            columns: vec!["id".into(), "name".into()],
+            rows: vec![
+                vec![Some("10".into()), Some("O'Brien".into())],
+                vec![Some("9".into()), None],
+                vec![Some("100".into()), Some("a|b".into())],
+            ],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn sorts_numbers_numerically_and_filters() {
+        let r = result();
+        assert_eq!(sorted_view(&r, Some((0, false)), ""), [1, 0, 2]);
+        assert_eq!(sorted_view(&r, Some((0, true)), ""), [2, 0, 1]);
+        assert_eq!(sorted_view(&r, Some((1, false)), ""), [1, 2, 0]);
+        assert_eq!(sorted_view(&r, None, "brien"), [0]);
+    }
+
+    #[test]
+    fn exports_rows() {
+        let r = result();
+        assert_eq!(
+            to_inserts(&r, &[0, 1], "users"),
+            "INSERT INTO users (id, name) VALUES (10, 'O''Brien');\nINSERT INTO users (id, name) VALUES (9, NULL);"
+        );
+        assert!(to_markdown(&r, &[2]).contains("| 100 | a\\|b |"));
+        assert_eq!(to_csv(&r, &[0]), "id,name\n10,O'Brien\n");
+        assert!(to_json(&r, &[1]).contains("\"name\": null"));
+        assert_eq!(
+            table_of("select * from `users` limit 5").as_deref(),
+            Some("`users`")
+        );
+    }
 }

@@ -1997,6 +1997,22 @@ impl PhorgeApp {
                 self.settings.ui.show_bottom_panel = true;
                 self.bottom_tab = BottomTab::Git;
             }
+            "git.compare_branch" | "git.file_history" => {
+                match self.docs.get(self.active).and_then(|d| d.doc.path.clone()) {
+                    Some(p) => {
+                        if self.git.compare_path.as_ref() != Some(&p) {
+                            self.git.compared = None;
+                        }
+                        self.git.compare_path = Some(p.clone());
+                        self.git.view = crate::git::GitView::Compare;
+                        self.show_tab(BottomTab::Git);
+                        if id == "git.file_history" {
+                            self.git_action(GitAction::History(p));
+                        }
+                    }
+                    None => self.notify("Open a saved file to compare it.".into()),
+                }
+            }
             "git.blame" => {
                 if let Some(p) = self.docs.get(self.active).and_then(|d| d.doc.path.clone()) {
                     if self.git.blame.remove(&p).is_none() {
@@ -2415,6 +2431,8 @@ impl PhorgeApp {
             Sep,
             Item("git.log"),
             Item("git.blame"),
+            Item("git.compare_branch"),
+            Item("git.file_history"),
             Sep,
             Sub(
                 "Merge Conflicts",

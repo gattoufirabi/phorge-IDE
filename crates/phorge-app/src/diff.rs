@@ -152,6 +152,75 @@ pub fn side_by_side(h: &Hunk) -> Vec<Row> {
     rows
 }
 
+/// The changed parts of a replaced line, as byte ranges of `old` and of
+/// `new`: words, runs of spaces and single symbols are compared, so a
+/// renamed variable lights up alone.
+#[allow(clippy::single_range_in_vec_init)] // ranges, not a range's items
+pub fn word_changes(old: &str, new: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
+    let (a, b) = (tokens(old), tokens(new));
+    // Long lines: not worth an LCS; the whole line is the change.
+    if a.len() * b.len() > 250_000 {
+        return (vec![0..old.len()], vec![0..new.len()]);
+    }
+    let (n, m) = (a.len(), b.len());
+    let mut lcs = vec![vec![0u16; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            lcs[i][j] = if old[a[i].clone()] == new[b[j].clone()] {
+                lcs[i + 1][j + 1] + 1
+            } else {
+                lcs[i + 1][j].max(lcs[i][j + 1])
+            };
+        }
+    }
+    let (mut del, mut ins) = (Vec::new(), Vec::new());
+    let (mut i, mut j) = (0, 0);
+    let add = |v: &mut Vec<Range<usize>>, r: Range<usize>| match v.last_mut() {
+        Some(last) if last.end == r.start => last.end = r.end,
+        _ => v.push(r),
+    };
+    while i < n || j < m {
+        if i < n && j < m && old[a[i].clone()] == new[b[j].clone()] {
+            i += 1;
+            j += 1;
+        } else if j < m && (i == n || lcs[i][j + 1] >= lcs[i + 1][j]) {
+            add(&mut ins, b[j].clone());
+            j += 1;
+        } else {
+            add(&mut del, a[i].clone());
+            i += 1;
+        }
+    }
+    (del, ins)
+}
+
+fn tokens(s: &str) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let class = |c: char| {
+        if c.is_alphanumeric() || c == '_' {
+            0
+        } else if c.is_whitespace() {
+            1
+        } else {
+            2
+        }
+    };
+    let mut prev: Option<u8> = None;
+    for (i, c) in s.char_indices() {
+        let k = class(c);
+        if prev.is_some_and(|p| p != k || k == 2) {
+            out.push(start..i);
+            start = i;
+        }
+        prev = Some(k);
+    }
+    if start < s.len() {
+        out.push(start..s.len());
+    }
+    out
+}
+
 // ----- merge conflicts --------------------------------------------------------------
 
 /// A `<<<<<<< / ||||||| / ======= / >>>>>>>` block, as byte ranges.
@@ -234,6 +303,18 @@ impl Conflict {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[allow(clippy::single_range_in_vec_init)]
+    fn word_changes_mark_only_the_changed_words() {
+        let (d, i) =
+            super::word_changes("let total = price * qty;", "let total = price * quantity;");
+        assert_eq!(d, [20..23]);
+        assert_eq!(i, [20..28]);
+        let (d, i) = super::word_changes("a b", "a b c");
+        assert!(d.is_empty());
+        assert_eq!(i, [3..5]);
+    }
+
     use super::*;
 
     const DIFF: &str = "diff --git a/a.php b/a.php\nindex 1..2 100644\n--- a/a.php\n+++ b/a.php\n@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n@@ -10,2 +10,3 @@\n x\n+new\n y\n";
