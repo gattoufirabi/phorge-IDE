@@ -22,6 +22,8 @@ pub(crate) struct ProjectsState {
     /// A project waiting for the "this window / new window" answer.
     pending: Option<PathBuf>,
     remember: bool,
+    /// The start screen's project search.
+    pub filter: String,
     /// Under test: the folders a new window would have been opened for.
     #[cfg(test)]
     pub spawned: Vec<PathBuf>,
@@ -126,7 +128,7 @@ impl PhorgeApp {
         });
     }
 
-    fn forget_recent_project(&mut self, root: &Path) {
+    pub(super) fn forget_recent_project(&mut self, root: &Path) {
         let root = root.to_path_buf();
         self.update_projects(|_, recent| recent.retain(|p| p != &root));
     }

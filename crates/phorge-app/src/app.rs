@@ -51,6 +51,7 @@ mod toolchain_ui;
 mod ui_screens;
 #[cfg(test)]
 mod ui_tour;
+mod welcome;
 pub use deploy_ui::DeployEvent;
 pub use docker_ui::DockerEvent;
 pub use installer_ui::InstallerEvent;
@@ -3060,57 +3061,6 @@ impl PhorgeApp {
         }
         if let Some((line, path)) = gutter_click {
             self.toggle_breakpoint(&path, line);
-        }
-    }
-
-    fn welcome(&mut self, ui: &mut egui::Ui) {
-        let mut cmd = None;
-        ui.vertical_centered(|ui| {
-            ui.add_space(ui.available_height() * 0.25);
-            ui.heading("Phorge");
-            ui.weak("A customizable PHP IDE");
-            ui.add_space(16.0);
-            for id in [
-                "project.open",
-                "file.open",
-                "file.new",
-                "palette.open",
-                "settings.open",
-            ] {
-                let sc = self
-                    .keymap
-                    .shortcut_for(id)
-                    .map(ToString::to_string)
-                    .unwrap_or_default();
-                if ui
-                    .add(
-                        egui::Button::new(commands::label(id))
-                            .shortcut_text(sc)
-                            .min_size(egui::vec2(320.0, 0.0)),
-                    )
-                    .clicked()
-                {
-                    cmd = Some(id);
-                }
-            }
-            ui.add_space(20.0);
-        });
-        let mut open = None;
-        ui.vertical_centered(|ui| {
-            egui::ScrollArea::vertical()
-                .id_salt("welcome_projects")
-                .max_height(ui.available_height() - 8.0)
-                .show(ui, |ui| {
-                    ui.vertical_centered(|ui| {
-                        open = self.project_list_ui(ui, 360.0);
-                    });
-                });
-        });
-        if let Some(p) = open {
-            self.request_open_project(p);
-        }
-        if let Some(id) = cmd {
-            self.run_command(ui.ctx(), id);
         }
     }
 

@@ -584,6 +584,36 @@ fn ui_screens() {
         "a saved project opens with one click when none is open",
     );
 
+    // The start screen, with projects, in a dark and a light theme.
+    for i in (0..ui.app.docs.len()).rev() {
+        ui.app.close_tab(i, true);
+    }
+    ui.settle(1.0);
+    let start = [
+        "Open folder",
+        "Command palette",
+        "PROJECTS",
+        "laravel-demo",
+        "demo-project",
+    ]
+    .iter()
+    .all(|l| ui.find(l).is_some());
+    ui.check(start, "the start screen shows actions and projects");
+    ui.shot("24-start-dark");
+    ui.app.settings.theme = "Phorge Light".into();
+    let ctx = ui.ctx.clone();
+    ui.app.settings_changed(&ctx);
+    ui.settle(1.0);
+    ui.shot("25-start-light");
+    ui.click("laravel-demo");
+    ui.settle(1.0);
+    ui.check(
+        ui.find("New window").is_some(),
+        "a project on the start screen asks where to open",
+    );
+    ui.click("Cancel");
+    ui.settle(0.5);
+
     println!("\n==== UI screens: {} problem(s) ====", ui.problems.len());
     for p in &ui.problems {
         println!("- {p}");
