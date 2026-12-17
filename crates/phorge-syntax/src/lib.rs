@@ -4,6 +4,7 @@
 //! These work offline, without a language server.
 
 mod config_langs;
+mod generic;
 mod highlight;
 mod lang;
 mod outline;
@@ -11,6 +12,7 @@ mod rename;
 mod template;
 
 pub use config_langs::{ConfigLang, DOCKER_INSTRUCTIONS, highlight as highlight_config};
+pub use generic::{GenericLang, language_for, line_comment_for, set_languages};
 pub use highlight::{HighlightKind, HighlightSpan};
 pub use lang::Lang;
 pub use outline::{OutlineItem, OutlineKind};
@@ -22,7 +24,10 @@ pub fn highlight_by_name(name: &str, text: &str) -> Option<Vec<HighlightSpan>> {
     if let Some(l) = TemplateLang::from_file_name(name) {
         return Some(template::highlight(text, l));
     }
-    ConfigLang::from_file_name(name).map(|l| config_langs::highlight(text, l))
+    if let Some(l) = ConfigLang::from_file_name(name) {
+        return Some(config_langs::highlight(text, l));
+    }
+    generic::language_for(name).map(|l| generic::highlight(text, &l))
 }
 
 use tree_sitter::{InputEdit, Parser, Point, Query, Tree};

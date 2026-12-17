@@ -125,6 +125,8 @@ pub struct UiSettings {
     pub reopen_last_project: bool,
     /// Where another project opens: "ask", "current" or "new" (window).
     pub open_project_in: String,
+    /// File icons: the name of a plugin's icon pack; empty: built-in.
+    pub icon_pack: String,
 }
 
 impl Default for UiSettings {
@@ -147,6 +149,7 @@ impl Default for UiSettings {
             corner_radius: 4,
             reopen_last_project: true,
             open_project_in: "ask".into(),
+            icon_pack: String::new(),
         }
     }
 }
@@ -435,6 +438,8 @@ pub struct LspSettings {
 pub struct PluginSettings {
     /// Plugin folder names that are installed but turned off.
     pub disabled: Vec<String>,
+    /// Community plugin indexes: URLs or local paths of `index.toml` files.
+    pub indexes: Vec<String>,
 }
 
 /// A language server for files other than PHP (JavaScript, TypeScript, CSS…).

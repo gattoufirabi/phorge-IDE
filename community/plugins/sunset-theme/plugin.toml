@@ -1,0 +1,6 @@
+name = "Sunset Theme"
+description = "A warm dark theme in the colours of the Phorge logo."
+version = "1.0.0"
+author = "Phorge community"
+license = "MIT"
+themes = ["themes/sunset.toml"]

@@ -1,0 +1,6 @@
+name = "Vivid Icons"
+description = "A brighter file icon pack: bold letter badges for common files and coloured folders."
+version = "1.0.0"
+author = "Phorge community"
+license = "MIT"
+icons = "icons.toml"

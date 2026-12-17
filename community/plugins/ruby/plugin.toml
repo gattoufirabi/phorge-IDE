@@ -1,0 +1,56 @@
+name = "Ruby & Rails"
+description = "Ruby highlighting, comments and file icons, Rails detection with its console and common commands, and the Ruby LSP."
+version = "1.0.0"
+author = "Phorge community"
+license = "MIT"
+
+[[languages]]
+name = "Ruby"
+extensions = ["rb", "rake", "gemspec", "ru", "erb"]
+file_names = ["Gemfile", "Rakefile", "Guardfile", "Capfile"]
+line_comment = "#"
+block_comment = ["=begin", "=end"]
+strings = ['"', "'", "`"]
+keywords = ["alias", "and", "begin", "break", "case", "class", "def", "defined?", "do", "else", "elsif", "end", "ensure", "for", "if", "in", "module", "next", "not", "or", "redo", "rescue", "retry", "return", "self", "super", "then", "undef", "unless", "until", "when", "while", "yield", "require", "require_relative", "include", "extend", "attr_accessor", "attr_reader", "attr_writer", "private", "protected", "public", "lambda", "proc"]
+types = ["String", "Integer", "Float", "Array", "Hash", "Symbol", "Object", "Module", "Class", "Struct", "Time", "Date", "ApplicationRecord", "ApplicationController"]
+constants = ["true", "false", "nil", "__FILE__", "__LINE__"]
+icon = { badge = "Rb", color = "#cc342d" }
+
+# Install once: gem install ruby-lsp
+[[language_servers]]
+name = "Ruby LSP"
+command = "ruby-lsp"
+args = []
+extensions = ["rb", "rake", "gemspec", "ru"]
+
+[[frameworks]]
+name = "Rails"
+console = "bin/rails"
+docs = "https://guides.rubyonrails.org"
+detect = { files = ["bin/rails", "config/application.rb"], gem = ["rails"] }
+
+[[commands]]
+id = "server"
+title = "Rails: start the server"
+run = "bin/rails server"
+framework = "Rails"
+
+[[commands]]
+id = "routes"
+title = "Rails: list routes"
+run = "bin/rails routes"
+framework = "Rails"
+
+[[commands]]
+id = "migrate"
+title = "Rails: run migrations"
+run = "bin/rails db:migrate"
+framework = "Rails"
+
+[[commands]]
+id = "rubocop"
+title = "RuboCop: fix file"
+run = "bundle exec rubocop -a {file}"
+files = "*.rb"
+save_before = true
+output = "reload"

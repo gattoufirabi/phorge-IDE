@@ -16,6 +16,100 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
 /// Side of an icon, in points.
 pub const SIZE: f32 = 16.0;
 
+// ----- icon packs (plugins) -----------------------------------------------
+
+/// A file icon from a plugin: a letter badge or a PNG image.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PackIcon {
+    Badge {
+        bg: Color32,
+        fg: Color32,
+        text: String,
+    },
+    Image(std::path::PathBuf),
+}
+
+/// Plugin icon rules, checked before the built-in icons (first match wins).
+#[derive(Debug, Clone, Default)]
+pub struct IconRules {
+    pub files: Vec<(String, PackIcon)>,
+    pub folders: Vec<(String, Color32)>,
+}
+
+static RULES: std::sync::RwLock<Option<IconRules>> = std::sync::RwLock::new(None);
+
+type TextureCache = std::collections::HashMap<std::path::PathBuf, Option<egui::TextureHandle>>;
+static TEXTURES: std::sync::Mutex<Option<TextureCache>> = std::sync::Mutex::new(None);
+
+/// Installs the rules of the chosen icon pack and plugin languages.
+pub fn set_rules(rules: IconRules) {
+    if let Ok(mut r) = RULES.write() {
+        *r = (!rules.files.is_empty() || !rules.folders.is_empty()).then_some(rules);
+    }
+    if let Ok(mut t) = TEXTURES.lock() {
+        *t = None;
+    }
+}
+
+fn rule_for_file(name: &str) -> Option<PackIcon> {
+    let r = RULES.read().ok()?;
+    r.as_ref()?
+        .files
+        .iter()
+        .find(|(pat, _)| phorge_config::glob_match(pat, name))
+        .map(|(_, i)| i.clone())
+}
+
+fn rule_for_folder(name: &str) -> Option<Color32> {
+    let r = RULES.read().ok()?;
+    r.as_ref()?
+        .folders
+        .iter()
+        .find(|(pat, _)| phorge_config::glob_match(pat, name))
+        .map(|(_, c)| *c)
+}
+
+fn texture(p: &Painter, path: &std::path::Path) -> Option<egui::TextureHandle> {
+    let mut cache = TEXTURES.lock().ok()?;
+    let cache = cache.get_or_insert_with(Default::default);
+    cache
+        .entry(path.to_path_buf())
+        .or_insert_with(|| {
+            let bytes = std::fs::read(path).ok()?;
+            let icon = eframe::icon_data::from_png_bytes(&bytes).ok()?;
+            let img = egui::ColorImage::from_rgba_unmultiplied(
+                [icon.width as usize, icon.height as usize],
+                &icon.rgba,
+            );
+            Some(p.ctx().load_texture(
+                format!("icon:{}", path.display()),
+                img,
+                egui::TextureOptions {
+                    mipmap_mode: Some(egui::TextureFilter::Linear),
+                    ..egui::TextureOptions::LINEAR
+                },
+            ))
+        })
+        .clone()
+}
+
+fn pack_icon(p: &Painter, r: Rect, icon: &PackIcon) {
+    match icon {
+        PackIcon::Badge { bg, fg, text } => badge(p, r, *bg, *fg, text),
+        PackIcon::Image(path) => match texture(p, path) {
+            Some(t) => {
+                p.image(
+                    t.id(),
+                    r.shrink(0.5),
+                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            }
+            None => paper(p, r, rgb(0x8c, 0x90, 0x96), false),
+        },
+    }
+}
+
 /// The role of a folder, from its name.
 fn folder_color(name: &str) -> Color32 {
     match name {
@@ -35,7 +129,7 @@ fn folder_color(name: &str) -> Color32 {
 
 /// A folder (`open`: drawn with its front flap lifted).
 pub fn folder(p: &Painter, r: Rect, name: &str, open: bool) {
-    let c = folder_color(name);
+    let c = rule_for_folder(name).unwrap_or_else(|| folder_color(name));
     let o = r.min;
     // Tab.
     p.rect_filled(
@@ -186,6 +280,9 @@ fn lock(p: &Painter, r: Rect) {
 
 /// The icon of a file, from its name.
 pub fn file(p: &Painter, r: Rect, name: &str) {
+    if let Some(icon) = rule_for_file(name) {
+        return pack_icon(p, r, &icon);
+    }
     let lower = name.to_ascii_lowercase();
     let ext = lower.rsplit_once('.').map_or("", |(_, e)| e);
     let white = Color32::WHITE;

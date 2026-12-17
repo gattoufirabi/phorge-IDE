@@ -1,0 +1,30 @@
+name = "Sunset"
+dark = true
+
+[ui]
+background = "#1a1420"
+panel = "#1c1622"
+editor_background = "#211a28"
+text = "#ece2ea"
+text_muted = "#8c7a8e"
+accent = "#ff8a4c"
+selection = "#4a2c46"
+current_line = "#2a2131"
+gutter = "#5a4a5c"
+border = "#120d16"
+error = "#ff5c7a"
+warning = "#ffb347"
+
+[syntax]
+keyword = "#ff6b8b"
+function = "#ffb347"
+type = "#c792ea"
+variable = "#ece2ea"
+property = "#f7a8c4"
+constant = "#ff8a4c"
+string = "#a8d8a0"
+number = "#ff8a4c"
+comment = "#7d6a80"
+operator = "#f78fb3"
+tag = "#ff6b8b"
+namespace = "#c792ea"

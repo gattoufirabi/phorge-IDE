@@ -632,6 +632,99 @@ fn ui_screens() {
     ui.click("Cancel");
     ui.settle(0.5);
 
+    // Community plugins: browse the example index, review, install.
+    let community =
+        std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../community"))
+            .map(super::strip_unc)
+            .unwrap();
+    ui.app.settings.plugins.indexes = vec![community.join("index.toml").display().to_string()];
+    let ctx = ui.ctx.clone();
+    ui.app.settings_changed(&ctx);
+    ui.app.run_command(&ui.ctx.clone(), "plugins.manage");
+    ui.settle(0.3);
+    ui.click("Community");
+    for _ in 0..40 {
+        if ui.app.community.index.len() == 4 {
+            break;
+        }
+        ui.settle(0.25);
+    }
+    ui.check(
+        ui.app.community.index.len() == 4,
+        "the example community index lists 4 plugins",
+    );
+    ui.shot("26-plugins-community");
+    let install = |ui: &mut Ui, dir: &str, key: &str, shot: &str, runs: bool| {
+        ui.app
+            .stage_plugin(community.join("plugins").join(dir).display().to_string());
+        for _ in 0..40 {
+            if ui.app.community.review.is_some() {
+                break;
+            }
+            ui.settle(0.25);
+        }
+        ui.settle(0.5);
+        let warned = ui.find("This plugin runs programs").is_some();
+        ui.check(
+            warned == runs,
+            &format!("{dir}: the review says whether it runs programs"),
+        );
+        ui.shot(shot);
+        ui.click("Install plugin");
+        ui.settle(0.5);
+        ui.app.plugin_mgr.tab = super::plugin_manager::Tab::Community;
+        let ok = ui.app.plugin_mgr.installed.iter().any(|p| p.key == key);
+        ui.check(ok, &format!("{dir} is installed"));
+    };
+    install(
+        &mut ui,
+        "vivid-icons",
+        "vivid-icons",
+        "27-review-icons",
+        false,
+    );
+    install(&mut ui, "ruby", "ruby-rails", "28-review-ruby", true);
+    ui.key(egui::Key::Escape);
+    ui.frames(2);
+
+    // The installed icon pack, a Ruby file and Rails detection.
+    ui.app.settings.ui.icon_pack = "Vivid".into();
+    let ctx = ui.ctx.clone();
+    ui.app.settings_changed(&ctx);
+    std::fs::create_dir_all(demo.join("bin")).unwrap();
+    std::fs::write(demo.join("bin/rails"), "#!/usr/bin/env ruby\n").unwrap();
+    std::fs::write(
+        demo.join("Gemfile"),
+        "source 'https://rubygems.org'\ngem 'rails', '~> 7.1'\n",
+    )
+    .unwrap();
+    std::fs::write(
+        demo.join("app.rb"),
+        "# A Ruby class\nclass User < ApplicationRecord\n  def greet(name)\n    puts \"Hello #{name}\" if name != nil\n    42\n  end\nend\n",
+    )
+    .unwrap();
+    ui.app.open_project(demo.clone());
+    ui.settle(1.5);
+    ui.app.open_file(&demo.join("app.rb"));
+    ui.app.run_command(&ui.ctx.clone(), "view.framework");
+    ui.settle(1.5);
+    let rails = ui
+        .app
+        .framework
+        .community
+        .iter()
+        .any(|(_, f)| f.name == "Rails");
+    ui.check(rails, "a Rails project is detected by the Ruby plugin");
+    ui.check(
+        ui.find("Rails: list routes").is_some(),
+        "Rails commands show in the framework view",
+    );
+    ui.check(
+        phorge_syntax::highlight_by_name("app.rb", "def x\nend").is_some_and(|s| !s.is_empty()),
+        "Ruby files are highlighted",
+    );
+    ui.shot("29-ruby-rails-icons");
+
     println!("\n==== UI screens: {} problem(s) ====", ui.problems.len());
     for p in &ui.problems {
         println!("- {p}");

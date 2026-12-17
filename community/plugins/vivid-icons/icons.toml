@@ -1,0 +1,63 @@
+name = "Vivid"
+
+[[file]]
+match = "Dockerfile"
+image = "icons/docker.png"
+
+[[file]]
+match = "*.php"
+badge = "php"
+color = "#4f5b93"
+
+[[file]]
+match = "*.blade.php"
+badge = "Bl"
+color = "#ff2d20"
+
+[[file]]
+match = "*.{js,mjs,cjs}"
+badge = "JS"
+color = "#f7df1e"
+text = "#1e1f22"
+
+[[file]]
+match = "*.{ts,mts,cts}"
+badge = "TS"
+color = "#3178c6"
+
+[[file]]
+match = "*.{json,jsonc}"
+badge = "{}"
+color = "#cbcb41"
+text = "#1e1f22"
+
+[[file]]
+match = "*.{yml,yaml}"
+badge = "Y"
+color = "#cb171e"
+
+[[file]]
+match = "*.md"
+badge = "M↓"
+color = "#519aba"
+
+[[file]]
+match = "*.{css,scss}"
+badge = "#"
+color = "#42a5f5"
+
+[[folder]]
+match = "{src,app,lib}"
+color = "#42a5f5"
+
+[[folder]]
+match = "{test,tests,spec}"
+color = "#66bb6a"
+
+[[folder]]
+match = "{vendor,node_modules}"
+color = "#ff7043"
+
+[[folder]]
+match = "{public,resources,assets}"
+color = "#ffca28"

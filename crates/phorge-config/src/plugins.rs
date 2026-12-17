@@ -70,6 +70,10 @@ pub struct PluginCommand {
     /// Only offered for files matching this glob (e.g. `*.php`).
     #[serde(default)]
     pub files: Option<String>,
+    /// Only offered when this framework (one a plugin defines in
+    /// `[[frameworks]]`) is detected in the project.
+    #[serde(default)]
+    pub framework: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -85,6 +89,15 @@ pub struct PluginManifest {
     pub name: String,
     #[serde(default)]
     pub description: String,
+    /// Community metadata, shown in the Plugin Manager.
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub homepage: String,
+    #[serde(default)]
+    pub license: String,
     #[serde(default)]
     pub commands: Vec<PluginCommand>,
     #[serde(default)]
@@ -104,6 +117,202 @@ pub struct PluginManifest {
     /// Language servers for other file types.
     #[serde(default)]
     pub language_servers: Vec<crate::LanguageServer>,
+    /// A file / folder icon pack (TOML file in the plugin folder).
+    #[serde(default)]
+    pub icons: Option<String>,
+    /// Languages: highlighting, comments and an optional file icon.
+    #[serde(default)]
+    pub languages: Vec<LanguageDef>,
+    /// Frameworks: detection rules; commands can be tied to one.
+    #[serde(default)]
+    pub frameworks: Vec<FrameworkDef>,
+}
+
+/// A language highlighted by keywords (no grammar needed).
+///
+/// ```toml
+/// [[languages]]
+/// name = "Ruby"
+/// extensions = ["rb", "rake"]
+/// file_names = ["Gemfile", "Rakefile"]
+/// line_comment = "#"
+/// block_comment = ["=begin", "=end"]
+/// keywords = ["def", "end", "class", "module", "if", "else", "do"]
+/// constants = ["true", "false", "nil"]
+/// icon = { badge = "Rb", color = "#cc342d" }
+/// ```
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LanguageDef {
+    pub name: String,
+    /// Without the dot.
+    #[serde(default)]
+    pub extensions: Vec<String>,
+    /// Exact file names (`Gemfile`).
+    #[serde(default)]
+    pub file_names: Vec<String>,
+    #[serde(default)]
+    pub line_comment: String,
+    /// `["/*", "*/"]`.
+    #[serde(default)]
+    pub block_comment: Vec<String>,
+    /// String delimiters; default `"` and `'`.
+    #[serde(default = "default_quotes")]
+    pub strings: Vec<String>,
+    #[serde(default)]
+    pub keywords: Vec<String>,
+    #[serde(default)]
+    pub types: Vec<String>,
+    #[serde(default)]
+    pub constants: Vec<String>,
+    #[serde(default = "yes")]
+    pub case_sensitive: bool,
+    #[serde(default)]
+    pub icon: Option<IconStyle>,
+}
+
+fn default_quotes() -> Vec<String> {
+    vec!["\"".into(), "'".into()]
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// How a framework is recognised in a project; any rule is enough.
+///
+/// ```toml
+/// [[frameworks]]
+/// name = "Rails"
+/// console = "bin/rails"
+/// docs = "https://guides.rubyonrails.org"
+/// detect = { files = ["bin/rails", "config/application.rb"] }
+/// ```
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FrameworkDef {
+    pub name: String,
+    #[serde(default)]
+    pub detect: Detect,
+    /// A console command prefix (`php bin/cake`): the framework view
+    /// offers a box to run `<console> <arguments>` in the terminal.
+    #[serde(default)]
+    pub console: String,
+    #[serde(default)]
+    pub docs: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Detect {
+    /// Paths relative to the project root that must exist.
+    #[serde(default)]
+    pub files: Vec<String>,
+    /// Packages in composer.json (require / require-dev).
+    #[serde(default)]
+    pub composer: Vec<String>,
+    /// Packages in package.json (dependencies / devDependencies).
+    #[serde(default)]
+    pub npm: Vec<String>,
+    /// Packages in requirements*.txt / pyproject.toml.
+    #[serde(default)]
+    pub pip: Vec<String>,
+    /// Modules required in go.mod.
+    #[serde(default)]
+    pub go: Vec<String>,
+    /// Gems in Gemfile.
+    #[serde(default)]
+    pub gem: Vec<String>,
+}
+
+impl Detect {
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty()
+            && self.composer.is_empty()
+            && self.npm.is_empty()
+            && self.pip.is_empty()
+            && self.go.is_empty()
+            && self.gem.is_empty()
+    }
+}
+
+/// A file icon: a letter badge on a colour, or a PNG image.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IconStyle {
+    /// One or two characters.
+    #[serde(default)]
+    pub badge: String,
+    #[serde(default)]
+    pub color: Option<crate::Color>,
+    /// Badge text colour (default white).
+    #[serde(default)]
+    pub text: Option<crate::Color>,
+    /// A PNG file in the plugin folder (wins over the badge).
+    #[serde(default)]
+    pub image: Option<String>,
+}
+
+/// An icon pack file (`icons = "icons.toml"`).
+///
+/// ```toml
+/// name = "Vivid icons"
+/// [[file]]
+/// match = "*.vue"
+/// badge = "V"
+/// color = "#41b883"
+/// [[folder]]
+/// match = "components"
+/// color = "#4e8fd9"
+/// ```
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IconPack {
+    pub name: String,
+    #[serde(default)]
+    pub file: Vec<FileIconRule>,
+    #[serde(default)]
+    pub folder: Vec<FolderIconRule>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileIconRule {
+    /// Glob on the file name (`*.vue`, `Dockerfile`, `*.{yml,yaml}`).
+    #[serde(rename = "match")]
+    pub pattern: String,
+    #[serde(default)]
+    pub badge: String,
+    #[serde(default)]
+    pub color: Option<crate::Color>,
+    #[serde(default)]
+    pub text: Option<crate::Color>,
+    #[serde(default)]
+    pub image: Option<String>,
+}
+
+impl FileIconRule {
+    pub fn style(&self) -> IconStyle {
+        IconStyle {
+            badge: self.badge.clone(),
+            color: self.color,
+            text: self.text,
+            image: self.image.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FolderIconRule {
+    #[serde(rename = "match")]
+    pub pattern: String,
+    pub color: crate::Color,
+}
+
+pub fn load_icon_pack(path: &Path) -> Result<IconPack, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// A tool-window tab drawn by a WebAssembly plugin.
@@ -173,6 +382,39 @@ pub fn load_plugins(dir: &Path) -> (Vec<Plugin>, Vec<String>) {
                         file.display(),
                         c.id
                     ));
+                }
+                if let Some(icons) = &manifest.icons {
+                    match load_icon_pack(&d.join(icons)) {
+                        Ok(pack) => {
+                            for img in pack.file.iter().filter_map(|r| r.image.as_ref()) {
+                                if !d.join(img).is_file() {
+                                    errors.push(format!(
+                                        "{}: icon `{img}` not found",
+                                        file.display()
+                                    ));
+                                }
+                            }
+                        }
+                        Err(e) => errors.push(e),
+                    }
+                }
+                for l in &manifest.languages {
+                    if l.extensions.is_empty() && l.file_names.is_empty() {
+                        errors.push(format!(
+                            "{}: language `{}` has no extensions or file_names",
+                            file.display(),
+                            l.name
+                        ));
+                    }
+                }
+                for f in &manifest.frameworks {
+                    if f.detect.is_empty() {
+                        errors.push(format!(
+                            "{}: framework `{}` has no detect rule",
+                            file.display(),
+                            f.name
+                        ));
+                    }
                 }
                 if !manifest.panels.is_empty() && manifest.wasm.is_none() {
                     errors.push(format!("{}: panels need a `wasm` module", file.display()));

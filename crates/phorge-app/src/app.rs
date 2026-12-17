@@ -32,6 +32,7 @@ mod api_export_ui;
 mod file_dialog;
 use file_dialog::FileDialog;
 mod chrome;
+mod community_ui;
 mod conflicts;
 mod database_ui;
 mod debug;
@@ -183,6 +184,8 @@ pub struct PhorgeApp {
     terminal: Option<Terminal>,
     tests: TestState,
     plugins: Vec<phorge_config::Plugin>,
+    /// Icon packs offered by the enabled plugins (Settings > Appearance).
+    icon_packs: Vec<String>,
     plugin_mgr: plugin_manager::PluginManager,
     toolchains: toolchain_ui::ToolchainState,
     installer: installer_ui::InstallerState,
@@ -217,6 +220,7 @@ pub struct PhorgeApp {
     )>,
     composer_scripts: Option<Vec<String>>,
     projects: projects_ui::ProjectsState,
+    community: community_ui::CommunityState,
 }
 
 impl PhorgeApp {
@@ -290,6 +294,7 @@ impl PhorgeApp {
             terminal: None,
             tests: TestState::default(),
             plugins: Vec::new(),
+            icon_packs: Vec::new(),
             plugin_mgr: plugin_manager::PluginManager::default(),
             toolchains: toolchain_ui::ToolchainState::default(),
             installer: installer_ui::InstallerState::default(),
@@ -312,6 +317,7 @@ impl PhorgeApp {
             git_marks: None,
             composer_scripts: None,
             projects: projects_ui::ProjectsState::default(),
+            community: community_ui::CommunityState::default(),
         };
         app.reload_config_dependents(&cc.egui_ctx);
 
@@ -389,12 +395,31 @@ impl PhorgeApp {
                 }
             }
         }
+        // Community contributions: keyword languages and file icons.
+        phorge_syntax::set_languages(crate::community::languages(&plugins));
+        let (rules, icon_errors) =
+            crate::community::icon_rules(&plugins, &self.settings.ui.icon_pack);
+        crate::icons::set_rules(rules);
+        plugin_errors.extend(icon_errors);
+        self.icon_packs = crate::community::icon_pack_names(&plugins);
         let template_error =
             phorge_config::extend_templates(&mut templates, &self.store.templates_path());
         self.templates = templates;
         self.themes = themes;
         self.keymap = keymap;
         self.plugins = plugins;
+        // A plugin added or removed a framework this project uses.
+        if let Some(root) = self.project.as_ref().map(|p| p.root.clone()) {
+            let names = |v: &[(String, phorge_config::FrameworkDef)]| {
+                v.iter()
+                    .map(|(k, f)| format!("{k}/{}", f.name))
+                    .collect::<Vec<_>>()
+            };
+            let found = crate::community::detect_all(&self.plugins, &root);
+            if names(&found) != names(&self.framework.community) {
+                self.detect_framework();
+            }
+        }
         self.wasm.clear();
         self.config_errors.retain(|e| {
             !e.contains("theme")
@@ -2523,10 +2548,12 @@ impl PhorgeApp {
                     .manifest
                     .commands
                     .iter()
+                    .filter(|c| self.plugin_command_active(c))
                     .map(|c| (p.command_id(c), c.title.clone()))
                     .collect();
                 (p.manifest.name.clone(), cmds)
             })
+            .filter(|(_, cmds): &(String, Vec<(String, String)>)| !cmds.is_empty())
             .collect();
         ui.menu_button("Plugins", |ui| {
             if plugins.is_empty() {
@@ -3310,6 +3337,7 @@ impl eframe::App for PhorgeApp {
                 &mut open,
                 &mut self.settings,
                 &self.themes,
+                &self.icon_packs,
                 &self.config_errors,
                 self.project.as_ref().map(|p| p.root.as_path()),
             );
@@ -3325,6 +3353,7 @@ impl eframe::App for PhorgeApp {
         self.close_dialog(ctx);
         self.open_project_prompt(ctx);
         self.plugin_manager(ctx);
+        self.community_review(ctx);
         self.installer_window(ctx);
         self.rename_dialog(ctx);
         self.replace_files_dialog(ctx);

@@ -1,0 +1,30 @@
+name = "CakePHP"
+description = "Detects CakePHP projects and adds its console, the dev server and cache / migration commands."
+version = "1.0.0"
+author = "Phorge community"
+license = "MIT"
+
+[[frameworks]]
+name = "CakePHP"
+console = "php bin/cake.php"
+docs = "https://book.cakephp.org"
+detect = { files = ["bin/cake.php"], composer = ["cakephp/cakephp"] }
+
+[[commands]]
+id = "server"
+title = "CakePHP: start the dev server"
+run = "php bin/cake.php server"
+framework = "CakePHP"
+
+[[commands]]
+id = "migrate"
+title = "CakePHP: run migrations"
+run = "php bin/cake.php migrations migrate"
+framework = "CakePHP"
+
+[[commands]]
+id = "cache"
+title = "CakePHP: clear all caches"
+run = "php bin/cake.php cache clear_all"
+framework = "CakePHP"
+output = "notify"

@@ -194,7 +194,7 @@ pub fn compare(s: &DeployServer, local: &Path, rel: &str) -> Result<String, Stri
 
 /// `tar` to pack the project: Windows' own bsdtar when present (Git's GNU
 /// tar misreads `C:` paths).
-fn tar_program() -> PathBuf {
+pub(crate) fn tar_program() -> PathBuf {
     if cfg!(windows)
         && let Some(root) = std::env::var_os("SystemRoot")
     {

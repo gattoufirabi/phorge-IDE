@@ -221,6 +221,16 @@ route handler, server action and metadata snippets; next dev / build / lint), **
 One Dark, Tokyo Night, Catppuccin Mocha and Latte, Solarized Light) and **High Contrast** (dark and light). Their
 sources are in `plugins/`.
 
+### Community plugins
+
+Plugins can also add **icon packs**, **languages** (keyword highlighting, comment marker, file icon) and
+**frameworks** (detection by files or Composer / npm / pip / Go / gem packages, a console and commands shown only in
+matching projects). **Plugins > Manage Plugins > Community** installs a plugin from a Git URL, a `.zip` / `.tar.gz`
+or a folder. It first shows everything the plugin would run, and installed plugins can be updated or uninstalled
+from there. It also browses community indexes and creates a starter plugin. The guide for authors is
+[docs/PLUGINS.md](docs/PLUGINS.md); `community/` holds example plugins (Ruby & Rails, CakePHP, Vivid Icons, Sunset
+Theme) and an example index.
+
 ## Architecture
 
 A Cargo workspace of small crates with one-way dependencies. Only the app crate knows about the UI:

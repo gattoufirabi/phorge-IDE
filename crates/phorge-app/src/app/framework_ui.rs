@@ -23,6 +23,8 @@ enum View {
     NextRoutes,
     Components,
     Scripts,
+    /// Frameworks defined by plugins.
+    Community,
 }
 
 impl View {
@@ -55,6 +57,7 @@ impl View {
             View::NextRoutes => "Pages & API".into(),
             View::Components => "Components".into(),
             View::Scripts => format!("{pm} scripts"),
+            View::Community => "Plugin frameworks".into(),
         }
     }
 }
@@ -78,6 +81,9 @@ pub(super) struct FrameworkState {
     pending_hook: Option<String>,
     loading: bool,
     args: String,
+    /// Frameworks defined by plugins and found in the project.
+    pub(super) community: Vec<(String, phorge_config::FrameworkDef)>,
+    community_args: String,
 }
 
 impl FrameworkState {
@@ -98,11 +104,21 @@ impl PhorgeApp {
             .project
             .as_ref()
             .and_then(|p| crate::js::detect(&p.root));
-        let view = View::all(kind, js).first().copied().unwrap_or_default();
+        let community = self
+            .project
+            .as_ref()
+            .map(|p| crate::community::detect_all(&self.plugins, &p.root))
+            .unwrap_or_default();
+        let mut views = View::all(kind, js);
+        if !community.is_empty() {
+            views.push(View::Community);
+        }
+        let view = views.first().copied().unwrap_or_default();
         self.framework = FrameworkState {
             kind,
             js,
             view,
+            community,
             ..FrameworkState::default()
         };
     }
@@ -218,6 +234,12 @@ impl PhorgeApp {
             .map(Framework::name)
             .into_iter()
             .chain(self.framework.js.map(JsKind::name))
+            .chain(
+                self.framework
+                    .community
+                    .iter()
+                    .map(|(_, f)| f.name.as_str()),
+            )
             .collect();
         (!names.is_empty()).then(|| names.join(" · "))
     }
@@ -398,8 +420,8 @@ impl PhorgeApp {
 
     pub(super) fn framework_tab(&mut self, ui: &mut Ui) {
         let (kind, js) = (self.framework.kind, self.framework.js);
-        if kind.is_none() && js.is_none() {
-            ui.weak("No Laravel, Symfony, WordPress, React or Next.js project detected.");
+        if kind.is_none() && js.is_none() && self.framework.community.is_empty() {
+            ui.weak("No Laravel, Symfony, WordPress, React or Next.js project detected (plugins can add more frameworks).");
             return;
         }
         let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
@@ -407,7 +429,10 @@ impl PhorgeApp {
         };
         let php = self.settings.php.executable.clone();
         let interp = self.interp();
-        let views = View::all(kind, js);
+        let mut views = View::all(kind, js);
+        if !self.framework.community.is_empty() {
+            views.push(View::Community);
+        }
         if !views.contains(&self.framework.view) {
             self.framework.view = views[0];
         }
@@ -444,13 +469,16 @@ impl PhorgeApp {
             );
             self.export_api(fmt, next, all);
         }
+        if self.framework.view == View::Community {
+            return self.community_view(ui, &root);
+        }
         if self.framework.view.is_js() {
             return self.js_view(ui, self.framework.view, &root, reload);
         }
         let Some(fw) = kind else { return };
         let st = &mut self.framework;
         let needs = match st.view {
-            View::NextRoutes | View::Components | View::Scripts => false,
+            View::NextRoutes | View::Components | View::Scripts | View::Community => false,
             View::Routes => st.routes.is_none(),
             View::Commands => st.commands.is_none(),
             View::Models => st.models.is_none(),
@@ -478,7 +506,7 @@ impl PhorgeApp {
                         .unwrap_or_default();
                     crate::framework::load_hooks(&self.tasks_tx, files);
                 }
-                View::NextRoutes | View::Components | View::Scripts => {}
+                View::NextRoutes | View::Components | View::Scripts | View::Community => {}
             }
         }
         let st = &mut self.framework;
@@ -696,7 +724,7 @@ impl PhorgeApp {
                         });
                 }
             },
-            View::NextRoutes | View::Components | View::Scripts => {}
+            View::NextRoutes | View::Components | View::Scripts | View::Community => {}
             View::Commands => {
                 ui.horizontal(|ui| {
                     ui.label("Arguments");
@@ -746,6 +774,77 @@ impl PhorgeApp {
         }
         if let Some(sql) = query {
             self.db_run(sql);
+        }
+    }
+}
+
+impl PhorgeApp {
+    /// Frameworks from plugins: docs link, console box, their commands.
+    fn community_view(&mut self, ui: &mut Ui, root: &std::path::Path) {
+        let defs = self.framework.community.clone();
+        let mut run: Option<String> = None;
+        let mut console: Option<String> = None;
+        ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for (key, def) in &defs {
+                    let plugin = self.plugins.iter().find(|p| &p.key == key);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&def.name).strong());
+                        if let Some(p) = plugin {
+                            ui.weak(format!("from {}", p.manifest.name));
+                        }
+                        if !def.docs.is_empty() {
+                            ui.hyperlink_to("Docs", &def.docs);
+                        }
+                    });
+                    if !def.console.is_empty() {
+                        ui.horizontal(|ui| {
+                            ui.monospace(&def.console);
+                            let r = ui.add(
+                                egui::TextEdit::singleline(&mut self.framework.community_args)
+                                    .hint_text("arguments")
+                                    .desired_width(260.0),
+                            );
+                            let enter =
+                                r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            if ui
+                                .button("▶ Run")
+                                .on_hover_text("Runs in the terminal")
+                                .clicked()
+                                || enter
+                            {
+                                console = Some(format!(
+                                    "{} {}",
+                                    def.console,
+                                    self.framework.community_args.trim()
+                                ));
+                            }
+                        });
+                    }
+                    if let Some(p) = plugin {
+                        ui.horizontal_wrapped(|ui| {
+                            for c in p
+                                .manifest
+                                .commands
+                                .iter()
+                                .filter(|c| c.framework.as_deref() == Some(def.name.as_str()))
+                            {
+                                if ui.button(&c.title).clicked() {
+                                    run = Some(p.command_id(c));
+                                }
+                            }
+                        });
+                    }
+                    ui.add_space(6.0);
+                    ui.separator();
+                }
+            });
+        if let Some(line) = console {
+            self.run_in_terminal(line.trim().to_owned(), root.to_path_buf());
+        }
+        if let Some(id) = run {
+            self.run_command(&ui.ctx().clone(), &id);
         }
     }
 }

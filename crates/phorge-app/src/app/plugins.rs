@@ -35,9 +35,20 @@ impl PhorgeApp {
                 p.manifest
                     .commands
                     .iter()
+                    .filter(|c| self.plugin_command_active(c))
                     .map(move |c| (p.command_id(c), format!("{}: {}", p.manifest.name, c.title)))
             })
             .collect()
+    }
+
+    /// A command tied to a plugin framework shows only in its projects.
+    pub(super) fn plugin_command_active(&self, c: &PluginCommand) -> bool {
+        c.framework.as_ref().is_none_or(|f| {
+            self.framework
+                .community
+                .iter()
+                .any(|(_, d)| d.name.eq_ignore_ascii_case(f))
+        })
     }
 
     /// Adds plugin key bindings, unless the user bound the command.

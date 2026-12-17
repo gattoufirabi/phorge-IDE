@@ -50,8 +50,17 @@ pub(super) const BUNDLED: &[Bundled] = &[
     ),
 ];
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Tab {
+    #[default]
+    Installed,
+    Bundled,
+    Community,
+}
+
 #[derive(Default)]
 pub(super) struct PluginManager {
+    pub(super) tab: Tab,
     pub(super) open: bool,
     /// Every installed plugin, turned off ones included.
     pub(super) installed: Vec<Plugin>,
@@ -145,7 +154,8 @@ impl PhorgeApp {
         let mut act: Option<Act> = None;
         let mut command: Option<&str> = None;
         let disabled = self.settings.plugins.disabled.clone();
-        egui::Window::new("Plugins").open(&mut open).default_width(520.0).collapsible(false).show(ctx, |ui| {
+        let mut installed_act: Option<super::community_ui::InstalledAct> = None;
+        egui::Window::new("Plugins").open(&mut open).default_width(560.0).collapsible(false).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 if ui.button("Open plugins folder").clicked() {
                     command = Some("plugins.open_folder");
@@ -154,10 +164,19 @@ impl PhorgeApp {
                     command = Some("plugins.reload");
                 }
             });
-            egui::ScrollArea::vertical().max_height(520.0).show(ui, |ui| {
-                ui.heading("Installed");
+            ui.horizontal(|ui| {
+                let n = self.plugin_mgr.installed.len();
+                let tab = &mut self.plugin_mgr.tab;
+                ui.selectable_value(tab, Tab::Installed, RichText::new(format!("Installed ({n})")).strong());
+                ui.selectable_value(tab, Tab::Bundled, RichText::new("Bundled").strong());
+                ui.selectable_value(tab, Tab::Community, RichText::new("Community").strong());
+            });
+            ui.separator();
+            let tab = self.plugin_mgr.tab;
+            egui::ScrollArea::vertical().max_height(560.0).show(ui, |ui| {
+                if tab == Tab::Installed {
                 if self.plugin_mgr.installed.is_empty() {
-                    ui.weak("No plugins yet. Install one below, or copy a plugin folder into the plugins folder.");
+                    ui.weak("No plugins yet. Install bundled ones or browse the Community tab, or copy a plugin folder into the plugins folder.");
                 }
                 for p in &self.plugin_mgr.installed {
                     let on = !disabled.contains(&p.key);
@@ -166,6 +185,7 @@ impl PhorgeApp {
                         if ui.checkbox(&mut v, "").on_hover_text(if on { "Turn off" } else { "Turn on" }).changed() {
                             act = Some(Act::Toggle(p.key.clone(), v));
                         }
+                        self.installed_actions(ui, &p.key, &p.dir, &mut installed_act);
                         if let Some(i) = BUNDLED.iter().position(|b| b.key == p.key) {
                             let current = BUNDLED[i].files.iter().all(|(f, t)| std::fs::read_to_string(p.dir.join(f)).is_ok_and(|x| x == *t));
                             if !current && ui.small_button("Update").on_hover_text("Replace with the version bundled with Phorge").clicked() {
@@ -174,8 +194,8 @@ impl PhorgeApp {
                         }
                     });
                 }
-                ui.add_space(8.0);
-                ui.heading("Bundled with Phorge");
+                }
+                if tab == Tab::Bundled {
                 let mut any = false;
                 for (i, b) in BUNDLED.iter().enumerate() {
                     if self.plugin_mgr.installed.iter().any(|p| p.key == b.key) {
@@ -192,9 +212,16 @@ impl PhorgeApp {
                 if !any {
                     ui.weak("All bundled plugins are installed.");
                 }
+                }
+                if tab == Tab::Community {
+                    self.community_section(ui, ctx);
+                }
             });
         });
         self.plugin_mgr.open = open;
+        if let Some(a) = installed_act {
+            self.apply_installed_act(ctx, a);
+        }
         if let Some(c) = command {
             self.run_command(ctx, c);
         }

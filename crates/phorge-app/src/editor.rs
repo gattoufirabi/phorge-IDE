@@ -1011,16 +1011,25 @@ impl OpenDoc {
         self.sync();
     }
 
-    /// Toggles `//` on every line touched by a selection.
+    /// Toggles the line comment (`//`, `#`, `--`… for the file's language)
+    /// on every line touched by a selection.
     pub fn toggle_comment(&mut self) {
         self.ensure_lines();
+        let marker = self
+            .doc
+            .path
+            .as_deref()
+            .and_then(std::path::Path::file_name)
+            .and_then(|n| phorge_syntax::line_comment_for(&n.to_string_lossy()))
+            .unwrap_or_else(|| "//".to_owned());
+        let spaced = format!("{marker} ");
         let blocks = self.sel_blocks();
         let single_caret = self.sels.len() == 1 && self.primary().is_empty();
         let all_commented = blocks.iter().all(|&blk| {
             self.doc.text[self.block_range(blk)]
                 .lines()
                 .filter(|l| !l.trim().is_empty())
-                .all(|l| l.trim_start().starts_with("//"))
+                .all(|l| l.trim_start().starts_with(marker.as_str()))
         });
         let mut edits = Vec::new();
         for &(a, b) in &blocks {
@@ -1031,10 +1040,10 @@ impl OpenDoc {
                 let at = r.start + indent;
                 if all_commented {
                     let rest = &l[indent..];
-                    let n = if rest.starts_with("// ") {
-                        3
-                    } else if rest.starts_with("//") {
-                        2
+                    let n = if rest.starts_with(spaced.as_str()) {
+                        spaced.len()
+                    } else if rest.starts_with(marker.as_str()) {
+                        marker.len()
                     } else {
                         0
                     };
@@ -1042,7 +1051,7 @@ impl OpenDoc {
                         edits.push((at..at + n, String::new()));
                     }
                 } else if !l.trim().is_empty() {
-                    edits.push((at..at, "// ".to_owned()));
+                    edits.push((at..at, spaced.clone()));
                 }
             }
         }

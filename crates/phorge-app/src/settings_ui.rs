@@ -16,6 +16,7 @@ pub fn show(
     open: &mut bool,
     s: &mut Settings,
     themes: &[Theme],
+    icon_packs: &[String],
     errors: &[String],
     project_root: Option<&std::path::Path>,
 ) -> SettingsAction {
@@ -36,6 +37,15 @@ pub fn show(
                             ui.selectable_value(&mut s.theme, t.name.clone(), &t.name);
                         }
                     });
+                    let pack = if s.ui.icon_pack.is_empty() { "Built-in".to_owned() } else { s.ui.icon_pack.clone() };
+                    ComboBox::from_label("File icons").selected_text(pack).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut s.ui.icon_pack, String::new(), "Built-in");
+                        for p in icon_packs {
+                            ui.selectable_value(&mut s.ui.icon_pack, p.clone(), p);
+                        }
+                    })
+                    .response
+                    .on_hover_text("Icon packs come from plugins (Plugins > Community)");
                     ui.add(Slider::new(&mut s.ui.scale, 0.6..=2.5).text("Interface zoom"));
                     ui.add(Slider::new(&mut s.ui.font_size, 9.0..=24.0).text("Interface font size"));
                     ui.add(Slider::new(&mut s.ui.corner_radius, 0..=12).text("Corner radius"));
