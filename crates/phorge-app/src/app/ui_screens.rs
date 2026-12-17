@@ -349,7 +349,7 @@ fn ui_screens() {
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
     let work = cfg.join("screens");
     let _ = std::fs::remove_dir_all(&work);
-    for d in ["laravel-demo", "next-demo"] {
+    for d in ["laravel-demo", "next-demo", "demo-project"] {
         copy_dir(&examples.join(d), &work.join(d));
     }
 
@@ -501,6 +501,28 @@ fn ui_screens() {
     ui.settle(1.0);
     ui.shot("19-palette");
     ui.key(egui::Key::Escape);
+
+    // Docker: the demo project's Dockerfile and compose.yaml.
+    ui.app.settings.theme = "Phorge Dark".into();
+    let ctx = ui.ctx.clone();
+    ui.app.settings_changed(&ctx);
+    let demo = work.join("demo-project");
+    ui.app.open_project(demo.clone());
+    ui.settle(2.0);
+    ui.app.open_file(&demo.join("Dockerfile"));
+    ui.app.run_command(&ui.ctx.clone(), "view.docker");
+    ui.settle(6.0);
+    let svc = ["app", "web", "db"]
+        .iter()
+        .all(|s| ui.widgets.iter().any(|(l, _)| l == s));
+    ui.check(
+        svc,
+        "the Docker panel lists the compose services app, web and db",
+    );
+    ui.shot("20-docker");
+    ui.app.open_file(&demo.join("compose.yaml"));
+    ui.settle(2.0);
+    ui.shot("21-compose-yaml");
 
     println!("\n==== UI screens: {} problem(s) ====", ui.problems.len());
     for p in &ui.problems {
