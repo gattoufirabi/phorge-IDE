@@ -11,7 +11,9 @@ use super::{Completion, PhorgeApp};
 
 /// The template context of a document: php, blade, twig, html, react,
 /// javascript, typescript, css or text.
-pub(super) fn context_of(doc: &Document) -> &'static str {
+/// The snippet context of a file: a built-in one, else the lower-case
+/// name of a plugin language (`ruby`), else `text`.
+pub(super) fn context_of(doc: &Document) -> String {
     let name = doc
         .path
         .as_deref()
@@ -34,13 +36,17 @@ pub(super) fn context_of(doc: &Document) -> &'static str {
         "typescript"
     } else if name.ends_with(".go") {
         "go"
+    } else if name.ends_with(".rs") {
+        "rust"
     } else if name.ends_with(".py") || name.ends_with(".pyi") || name.ends_with(".pyw") {
         "python"
     } else if name.ends_with(".css") || name.ends_with(".scss") {
         "css"
     } else {
-        "text"
+        return phorge_syntax::language_for(&name)
+            .map_or_else(|| "text".to_owned(), |l| l.name.to_lowercase());
     }
+    .to_owned()
 }
 
 impl PhorgeApp {
@@ -89,7 +95,7 @@ impl PhorgeApp {
             .templates
             .iter()
             .rev()
-            .find(|t| t.abbr == word && t.applies(context))
+            .find(|t| t.abbr == word && t.applies(&context))
             .map(|t| t.body.clone())
         else {
             return;
@@ -106,7 +112,7 @@ impl PhorgeApp {
         let prefix = prefix.trim_start_matches('$');
         self.templates
             .iter()
-            .filter(|t| t.applies(context) && (prefix.is_empty() || t.abbr.starts_with(prefix)))
+            .filter(|t| t.applies(&context) && (prefix.is_empty() || t.abbr.starts_with(prefix)))
             .map(|t| CompletionItem {
                 label: t.abbr.clone(),
                 kind: Some(CompletionItemKind::SNIPPET),

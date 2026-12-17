@@ -733,6 +733,44 @@ fn ui_screens() {
     );
     ui.shot("29-ruby-rails-icons");
 
+    // The bundled Rust plugin: a Rust file and an Axum project.
+    let ctx = ui.ctx.clone();
+    for key in ["rust", "go-web"] {
+        let i = super::plugin_manager::BUNDLED
+            .iter()
+            .position(|b| b.key == key)
+            .unwrap();
+        ui.app.install_bundled(&ctx, i);
+    }
+    let rs = work.join("rust-demo");
+    std::fs::create_dir_all(rs.join("src")).unwrap();
+    std::fs::write(rs.join("Cargo.toml"), "[package]\nname = \"rust-demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\naxum = \"0.7\"\ntokio = { version = \"1\", features = [\"full\"] }\n").unwrap();
+    std::fs::write(
+        rs.join("src/main.rs"),
+        "use axum::{Router, routing::get};\n\n/// Says hello.\n#[tokio::main]\nasync fn main() {\n    let app = Router::new().route(\"/\", get(index));\n    let listener = tokio::net::TcpListener::bind(\"127.0.0.1:3000\").await.unwrap();\n    axum::serve(listener, app).await.unwrap();\n}\n\nasync fn index() -> &'static str {\n    let n: u32 = 42; // the answer\n    if n > 0 { \"Hello\" } else { \"Bye\" }\n}\n",
+    )
+    .unwrap();
+    ui.app.open_project(rs.clone());
+    ui.settle(1.5);
+    ui.app.open_file(&rs.join("src/main.rs"));
+    // view.framework toggles the panel when the tab is already shown.
+    ui.app.settings.ui.show_bottom_panel = false;
+    ui.app.run_command(&ui.ctx.clone(), "view.framework");
+    ui.settle(1.5);
+    let axum = ui
+        .app
+        .framework
+        .community
+        .iter()
+        .any(|(_, f)| f.name == "Axum");
+    ui.check(axum, "an Axum project is detected by the Rust plugin");
+    ui.check(
+        ui.find("Axum: run with live reload (cargo watch)")
+            .is_some(),
+        "Axum commands show in the framework view",
+    );
+    ui.shot("30-rust-axum");
+
     println!("\n==== UI screens: {} problem(s) ====", ui.problems.len());
     for p in &ui.problems {
         println!("- {p}");

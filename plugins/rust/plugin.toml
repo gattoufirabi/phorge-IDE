@@ -1,0 +1,159 @@
+name = "Rust"
+description = "Rust highlighting, icons and snippets; cargo build / run / test / check / clippy / fmt; rust-analyzer; Axum, Actix Web, Rocket, Leptos and Tauri detected with their dev commands."
+version = "1.0.0"
+author = "Phorge"
+license = "MIT"
+templates = ["templates.toml"]
+
+[[languages]]
+name = "Rust"
+extensions = ["rs"]
+line_comment = "//"
+block_comment = ["/*", "*/"]
+strings = ['"']
+keywords = ["as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "static", "struct", "super", "trait", "type", "unsafe", "use", "where", "while", "macro_rules", "union", "yield"]
+types = ["i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize", "f32", "f64", "bool", "char", "str", "String", "Vec", "Option", "Result", "Box", "Rc", "Arc", "RefCell", "Cell", "Mutex", "RwLock", "HashMap", "HashSet", "BTreeMap", "BTreeSet", "VecDeque", "Path", "PathBuf", "Self", "Fn", "FnMut", "FnOnce", "Iterator", "IntoIterator", "Default", "Clone", "Copy", "Debug", "Display", "PartialEq", "Eq", "PartialOrd", "Ord", "Hash", "Send", "Sync", "Sized", "From", "Into", "AsRef", "Deref", "Drop", "Future"]
+constants = ["true", "false", "self", "None", "Some", "Ok", "Err"]
+icon = { badge = "Rs", color = "#dea584", text = "#1e1f22" }
+
+# rustup component add rust-analyzer
+[[language_servers]]
+name = "rust-analyzer"
+command = "rust-analyzer"
+args = []
+extensions = ["rs"]
+
+[[commands]]
+id = "check"
+title = "cargo check"
+run = "cargo check"
+save_before = true
+
+[[commands]]
+id = "build"
+title = "cargo build"
+run = "cargo build"
+save_before = true
+
+[[commands]]
+id = "run"
+title = "cargo run"
+run = "cargo run"
+save_before = true
+keybinding = "Ctrl+Alt+Shift+R"
+
+[[commands]]
+id = "test"
+title = "cargo test"
+run = "cargo test"
+save_before = true
+
+[[commands]]
+id = "clippy"
+title = "cargo clippy"
+run = "cargo clippy --all-targets"
+save_before = true
+
+[[commands]]
+id = "fmt-file"
+title = "Format file with rustfmt"
+run = "rustfmt --edition 2024 --emit stdout"
+files = "*.rs"
+input = "file"
+output = "replace_file"
+keybinding = "Ctrl+Alt+Shift+F"
+
+[[commands]]
+id = "fmt"
+title = "cargo fmt (whole project)"
+run = "cargo fmt"
+output = "notify"
+
+[[commands]]
+id = "doc"
+title = "cargo doc --open"
+run = "cargo doc --open"
+
+[[commands]]
+id = "update"
+title = "cargo update"
+run = "cargo update"
+
+# Uncomment to rustfmt every Rust file on save.
+# [[on_save]]
+# pattern = "*.rs"
+# command = "fmt-file"
+
+# ----- web and app frameworks ------------------------------------------------
+
+[[frameworks]]
+name = "Axum"
+docs = "https://docs.rs/axum"
+detect = { cargo = ["axum"] }
+
+[[frameworks]]
+name = "Actix Web"
+docs = "https://actix.rs/docs"
+detect = { cargo = ["actix-web"] }
+
+[[frameworks]]
+name = "Rocket"
+docs = "https://rocket.rs/guide"
+detect = { cargo = ["rocket"] }
+
+[[frameworks]]
+name = "Leptos"
+console = "cargo leptos"
+docs = "https://book.leptos.dev"
+detect = { cargo = ["leptos"] }
+
+[[frameworks]]
+name = "Tauri"
+console = "cargo tauri"
+docs = "https://tauri.app/start"
+detect = { files = ["src-tauri/tauri.conf.json"], cargo = ["tauri"] }
+
+# Live reload: cargo install cargo-watch
+[[commands]]
+id = "axum-watch"
+title = "Axum: run with live reload (cargo watch)"
+run = "cargo watch -x run"
+framework = "Axum"
+
+[[commands]]
+id = "actix-watch"
+title = "Actix Web: run with live reload (cargo watch)"
+run = "cargo watch -x run"
+framework = "Actix Web"
+
+[[commands]]
+id = "rocket-watch"
+title = "Rocket: run with live reload (cargo watch)"
+run = "cargo watch -x run"
+framework = "Rocket"
+
+# cargo install cargo-leptos
+[[commands]]
+id = "leptos-watch"
+title = "Leptos: dev server (cargo leptos watch)"
+run = "cargo leptos watch"
+framework = "Leptos"
+
+[[commands]]
+id = "leptos-build"
+title = "Leptos: release build"
+run = "cargo leptos build --release"
+framework = "Leptos"
+
+# cargo install tauri-cli
+[[commands]]
+id = "tauri-dev"
+title = "Tauri: dev (cargo tauri dev)"
+run = "cargo tauri dev"
+framework = "Tauri"
+
+[[commands]]
+id = "tauri-build"
+title = "Tauri: build the app"
+run = "cargo tauri build"
+framework = "Tauri"

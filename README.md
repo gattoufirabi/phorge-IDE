@@ -217,7 +217,10 @@ extensions = ["vue"]
 **Plugins > Manage Plugins** lists installed plugins (turn each one on or off) and installs the plugins bundled with
 Phorge in one click: **Go** (go run / test / vet, gofmt, snippets), **Python** (run, pytest, venv, Ruff / Black,
 snippets), **React** (component and hook snippets, Prettier, ESLint, npm scripts), **Next.js** (page, layout,
-route handler, server action and metadata snippets; next dev / build / lint), **Theme Pack** (Dracula, Nord, Gruvbox Dark,
+route handler, server action and metadata snippets; next dev / build / lint), **Rust** (highlighting, icons and
+snippets, cargo check / build / run / test / clippy / fmt, rust-analyzer; Axum, Actix Web, Rocket, Leptos and Tauri
+detected with their dev commands), **Go Web Frameworks** (Gin, Echo, Fiber, Chi, Gorilla Mux, Beego and Buffalo
+detected; Air live reload, swag docs, handler / router / middleware snippets), **Theme Pack** (Dracula, Nord, Gruvbox Dark,
 One Dark, Tokyo Night, Catppuccin Mocha and Latte, Solarized Light) and **High Contrast** (dark and light). Their
 sources are in `plugins/`.
 

@@ -116,6 +116,7 @@ Detection rules (any one is enough):
 | `pip` | requirements.txt, requirements-dev.txt, pyproject.toml, Pipfile (whole package names) |
 | `go` | go.mod |
 | `gem` | Gemfile |
+| `cargo` | Cargo.toml `[dependencies]`, `[dev-dependencies]`, `[workspace.dependencies]` (also in `crates/*`, `src-tauri`) |
 
 A detected framework gets a **Plugin frameworks** view in the framework tool window, with its docs link, console box and
 commands. To tie a command to the framework, so it only shows in projects that use it:

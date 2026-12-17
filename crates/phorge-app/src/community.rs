@@ -140,6 +140,43 @@ fn text_has(root: &Path, files: &[&str], names: &[String]) -> bool {
         })
 }
 
+/// A crate in Cargo.toml's dependency tables (also in workspace members
+/// one level down, e.g. `crates/*/Cargo.toml`).
+fn cargo_has(root: &Path, names: &[String]) -> bool {
+    let has = |file: &Path| {
+        let Some(t) = std::fs::read_to_string(file)
+            .ok()
+            .and_then(|s| s.parse::<toml::Table>().ok())
+        else {
+            return false;
+        };
+        let tables = [
+            t.get("dependencies"),
+            t.get("dev-dependencies"),
+            t.get("workspace").and_then(|w| w.get("dependencies")),
+        ];
+        tables
+            .into_iter()
+            .flatten()
+            .filter_map(|d| d.as_table())
+            .any(|d| names.iter().any(|n| d.contains_key(n)))
+    };
+    if has(&root.join("Cargo.toml")) {
+        return true;
+    }
+    ["crates", "packages", "apps", "src-tauri"]
+        .iter()
+        .any(|dir| {
+            let d = root.join(dir);
+            d.join("Cargo.toml").is_file() && has(&d.join("Cargo.toml"))
+                || std::fs::read_dir(&d)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .any(|e| has(&e.path().join("Cargo.toml")))
+        })
+}
+
 /// Whether a plugin framework is used by the project at `root`.
 pub fn detects(def: &FrameworkDef, root: &Path) -> bool {
     let d = &def.detect;
@@ -171,6 +208,7 @@ pub fn detects(def: &FrameworkDef, root: &Path) -> bool {
             ))
         || (!d.go.is_empty() && text_has(root, &["go.mod"], &d.go))
         || (!d.gem.is_empty() && text_has(root, &["Gemfile"], &d.gem))
+        || (!d.cargo.is_empty() && cargo_has(root, &d.cargo))
 }
 
 /// The plugin frameworks found in a project: (plugin key, definition).
@@ -209,6 +247,17 @@ mod tests {
         .unwrap();
         std::fs::write(root.join("requirements.txt"), "Django==5.0\nflask-cors\n").unwrap();
         std::fs::write(root.join("Gemfile"), "gem 'rails', '~> 7.1'\n").unwrap();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"axum-app\"\n[dependencies]\naxum = \"0.7\"\ntokio = { version = \"1\" }\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("src-tauri")).unwrap();
+        std::fs::write(
+            root.join("src-tauri/Cargo.toml"),
+            "[dependencies]\ntauri = \"2\"\n",
+        )
+        .unwrap();
 
         assert!(detects(
             &def("name='Cake'\ndetect={files=['bin/cake']}"),
@@ -233,6 +282,65 @@ mod tests {
             &def("name='Gin'\ndetect={go=['github.com/gin-gonic/gin']}"),
             &root
         ));
+        assert!(detects(&def("name='Axum'\ndetect={cargo=['axum']}"), &root));
+        // The package's own name is not a dependency.
+        assert!(!detects(
+            &def("name='X'\ndetect={cargo=['axum-app']}"),
+            &root
+        ));
+        assert!(detects(
+            &def("name='Tauri'\ndetect={cargo=['tauri']}"),
+            &root
+        ));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The bundled Rust and Go web plugins find their frameworks.
+    #[test]
+    fn bundled_rust_and_go_web_plugins() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+        let (plugins, errors) = phorge_config::load_plugins(&dir);
+        assert!(errors.is_empty(), "{errors:?}");
+        let root = std::env::temp_dir().join(format!("phorge-fw-{}", std::process::id()));
+        let found = |files: &[(&str, &str)]| {
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).unwrap();
+            for (f, text) in files {
+                std::fs::write(root.join(f), text).unwrap();
+            }
+            let mut names: Vec<String> = detect_all(&plugins, &root)
+                .into_iter()
+                .map(|(_, f)| f.name)
+                .collect();
+            names.sort();
+            names
+        };
+        let gomod = "module example.com/api\n\ngo 1.22\n\nrequire (\n\tgithub.com/labstack/echo/v4 v4.11.4\n\tgithub.com/gofiber/fiber/v2 v2.52.0\n\tgithub.com/go-chi/chi/v5 v5.0.12\n)\n";
+        assert_eq!(found(&[("go.mod", gomod)]), ["Chi", "Echo", "Fiber"]);
+        assert_eq!(
+            found(&[(
+                "go.mod",
+                "module x\nrequire github.com/gin-gonic/gin v1.9.1\n"
+            )]),
+            ["Gin"]
+        );
+        assert_eq!(
+            found(&[(
+                "Cargo.toml",
+                "[package]\nname = \"web\"\n[dependencies]\naxum = \"0.7\"\nleptos = { version = \"0.6\" }\n"
+            )]),
+            ["Axum", "Leptos"]
+        );
+        assert!(found(&[("go.mod", "module plain\n")]).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+
+        let rust = languages(&plugins);
+        let rust = rust
+            .iter()
+            .find(|l| l.name == "Rust")
+            .expect("Rust language");
+        let l = phorge_syntax::GenericLang::new(rust.clone());
+        let spans = phorge_syntax::GenericLang::handles(&l, "main.rs");
+        assert!(spans);
     }
 }

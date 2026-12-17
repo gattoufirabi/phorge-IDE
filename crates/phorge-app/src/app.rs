@@ -3033,12 +3033,12 @@ impl PhorgeApp {
             let tpl_context = self
                 .docs
                 .get(self.active)
-                .map_or("any", |d| templates::context_of(&d.doc));
+                .map_or_else(|| "any".to_owned(), |d| templates::context_of(&d.doc));
             let all_templates = &self.templates;
             let is_template = |w: &str| {
                 all_templates
                     .iter()
-                    .any(|t| t.abbr == w && t.applies(tpl_context))
+                    .any(|t| t.abbr == w && t.applies(&tpl_context))
             };
             let style = EditorStyle {
                 theme: &self.theme,

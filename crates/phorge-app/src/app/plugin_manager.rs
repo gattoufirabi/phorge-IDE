@@ -26,6 +26,8 @@ pub(super) const BUNDLED: &[Bundled] = &[
     bundled!("nextjs", ["plugin.toml", "templates.toml"]),
     bundled!("go", ["plugin.toml", "templates.toml"]),
     bundled!("python", ["plugin.toml", "templates.toml"]),
+    bundled!("rust", ["plugin.toml", "templates.toml"]),
+    bundled!("go-web", ["plugin.toml", "templates.toml"]),
     bundled!(
         "theme-pack",
         [
@@ -120,7 +122,7 @@ enum Act {
 
 impl PhorgeApp {
     /// Writes a bundled plugin into the plugins folder (replacing its files).
-    fn install_bundled(&mut self, ctx: &Context, i: usize) {
+    pub(super) fn install_bundled(&mut self, ctx: &Context, i: usize) {
         let b = &BUNDLED[i];
         let dir = self.store.plugins_dir().join(b.key);
         let result = b.files.iter().try_for_each(|(f, text)| {

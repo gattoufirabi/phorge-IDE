@@ -1,0 +1,227 @@
+# Rust live templates: type the abbreviation, then Tab (or Ctrl+J for the list).
+
+[[template]]
+abbr = "main"
+description = "fn main"
+context = "rust"
+body = '''
+fn main() {
+    $0
+}
+'''
+
+[[template]]
+abbr = "fn"
+description = "function"
+context = "rust"
+body = '''
+fn ${1:name}(${2}) -> ${3:()} {
+    $0
+}
+'''
+
+[[template]]
+abbr = "pfn"
+description = "pub function"
+context = "rust"
+body = '''
+pub fn ${1:name}(${2}) -> ${3:()} {
+    $0
+}
+'''
+
+[[template]]
+abbr = "afn"
+description = "async function"
+context = "rust"
+body = '''
+async fn ${1:name}(${2}) -> ${3:anyhow::Result<()>} {
+    $0
+}
+'''
+
+[[template]]
+abbr = "st"
+description = "struct with derives"
+context = "rust"
+body = '''
+#[derive(Debug, Clone, PartialEq)]
+pub struct ${1:Name} {
+    ${2:field}: ${3:String},$0
+}
+'''
+
+[[template]]
+abbr = "en"
+description = "enum with derives"
+context = "rust"
+body = '''
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ${1:Name} {
+    ${2:A},
+    ${3:B},$0
+}
+'''
+
+[[template]]
+abbr = "impl"
+description = "impl block"
+context = "rust"
+body = '''
+impl ${1:Type} {
+    $0
+}
+'''
+
+[[template]]
+abbr = "new"
+description = "constructor"
+context = "rust"
+body = '''
+pub fn new(${1}) -> Self {
+    Self { ${2} }$0
+}
+'''
+
+[[template]]
+abbr = "tr"
+description = "trait"
+context = "rust"
+body = '''
+pub trait ${1:Name} {
+    fn ${2:method}(&self)$0;
+}
+'''
+
+[[template]]
+abbr = "implt"
+description = "impl Trait for Type"
+context = "rust"
+body = '''
+impl ${1:Trait} for ${2:Type} {
+    $0
+}
+'''
+
+[[template]]
+abbr = "disp"
+description = "impl Display"
+context = "rust"
+body = '''
+impl std::fmt::Display for ${1:Type} {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.${2:0})$0
+    }
+}
+'''
+
+[[template]]
+abbr = "match"
+description = "match"
+context = "rust"
+body = '''
+match ${1:value} {
+    ${2:pattern} => ${3:todo!()},
+    _ => ${4:todo!()},
+}$0
+'''
+
+[[template]]
+abbr = "iflet"
+description = "if let Some"
+context = "rust"
+body = '''
+if let Some(${1:x}) = ${2:option} {
+    $0
+}
+'''
+
+[[template]]
+abbr = "test"
+description = "#[test] function"
+context = "rust"
+body = '''
+#[test]
+fn ${1:it_works}() {
+    $0
+}
+'''
+
+[[template]]
+abbr = "tmod"
+description = "test module"
+context = "rust"
+body = '''
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ${1:it_works}() {
+        $0
+    }
+}
+'''
+
+[[template]]
+abbr = "tokio"
+description = "#[tokio::main]"
+context = "rust"
+body = '''
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    $0
+    Ok(())
+}
+'''
+
+[[template]]
+abbr = "axum"
+description = "Axum app with one route"
+context = "rust"
+body = '''
+use axum::{Router, routing::get};
+
+#[tokio::main]
+async fn main() {
+    let app = Router::new().route("/${1}", get(${2:index}));
+    let listener = tokio::net::TcpListener::bind("${3:127.0.0.1:3000}").await.unwrap();
+    axum::serve(listener, app).await.unwrap();
+}
+
+async fn ${2:index}() -> &'static str {
+    "${4:Hello, world!}"$0
+}
+'''
+
+[[template]]
+abbr = "axumh"
+description = "Axum JSON handler"
+context = "rust"
+body = '''
+async fn ${1:handler}(axum::extract::Json(${2:body}): axum::extract::Json<${3:Input}>) -> axum::Json<${4:Output}> {
+    $0
+}
+'''
+
+[[template]]
+abbr = "actix"
+description = "Actix Web handler"
+context = "rust"
+body = '''
+#[actix_web::get("/${1}")]
+async fn ${2:index}() -> impl actix_web::Responder {
+    actix_web::HttpResponse::Ok().body("${3:Hello}")$0
+}
+'''
+
+[[template]]
+abbr = "rocket"
+description = "Rocket route"
+context = "rust"
+body = '''
+#[rocket::get("/${1}")]
+fn ${2:index}() -> &'static str {
+    "${3:Hello, world!}"$0
+}
+'''

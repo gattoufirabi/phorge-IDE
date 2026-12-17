@@ -1,0 +1,174 @@
+# Go web framework snippets: type the abbreviation, then Tab (or Ctrl+J).
+
+[[template]]
+abbr = "gin"
+description = "Gin server with one route"
+context = "go"
+body = '''
+r := gin.Default()
+r.GET("/${1:ping}", func(c *gin.Context) {
+	c.JSON(http.StatusOK, gin.H{"${2:message}": "${3:pong}"})
+})
+r.Run("${4::8080}")$0
+'''
+
+[[template]]
+abbr = "ginh"
+description = "Gin handler"
+context = "go"
+body = '''
+func ${1:Handler}(c *gin.Context) {
+	$0
+	c.JSON(http.StatusOK, gin.H{})
+}
+'''
+
+[[template]]
+abbr = "ginbind"
+description = "Gin: bind and validate JSON"
+context = "go"
+body = '''
+var ${1:req} ${2:Request}
+if err := c.ShouldBindJSON(&${1:req}); err != nil {
+	c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	return
+}
+$0
+'''
+
+[[template]]
+abbr = "ginmw"
+description = "Gin middleware"
+context = "go"
+body = '''
+func ${1:Middleware}() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		$0
+		c.Next()
+	}
+}
+'''
+
+[[template]]
+abbr = "echo"
+description = "Echo server with one route"
+context = "go"
+body = '''
+e := echo.New()
+e.GET("/${1}", func(c echo.Context) error {
+	return c.String(http.StatusOK, "${2:Hello, World!}")
+})
+e.Logger.Fatal(e.Start("${3::1323}"))$0
+'''
+
+[[template]]
+abbr = "echoh"
+description = "Echo handler"
+context = "go"
+body = '''
+func ${1:Handler}(c echo.Context) error {
+	$0
+	return c.JSON(http.StatusOK, nil)
+}
+'''
+
+[[template]]
+abbr = "fiber"
+description = "Fiber app with one route"
+context = "go"
+body = '''
+app := fiber.New()
+app.Get("/${1}", func(c *fiber.Ctx) error {
+	return c.SendString("${2:Hello, World!}")
+})
+log.Fatal(app.Listen("${3::3000}"))$0
+'''
+
+[[template]]
+abbr = "fiberh"
+description = "Fiber handler"
+context = "go"
+body = '''
+func ${1:Handler}(c *fiber.Ctx) error {
+	$0
+	return c.JSON(fiber.Map{})
+}
+'''
+
+[[template]]
+abbr = "chi"
+description = "Chi router with middleware"
+context = "go"
+body = '''
+r := chi.NewRouter()
+r.Use(middleware.Logger)
+r.Use(middleware.Recoverer)
+r.Get("/${1}", func(w http.ResponseWriter, r *http.Request) {
+	w.Write([]byte("${2:welcome}"))
+})
+http.ListenAndServe("${3::3000}", r)$0
+'''
+
+[[template]]
+abbr = "chiparam"
+description = "Chi: URL parameter"
+context = "go"
+body = '''
+${1:id} := chi.URLParam(r, "${1:id}")$0
+'''
+
+[[template]]
+abbr = "mux"
+description = "Gorilla Mux router"
+context = "go"
+body = '''
+r := mux.NewRouter()
+r.HandleFunc("/${1:items}/{id}", ${2:handler}).Methods("${3:GET}")
+http.ListenAndServe("${4::8080}", r)$0
+'''
+
+[[template]]
+abbr = "muxvar"
+description = "Gorilla Mux: path variable"
+context = "go"
+body = '''
+${1:id} := mux.Vars(r)["${1:id}"]$0
+'''
+
+[[template]]
+abbr = "hmw"
+description = "net/http middleware"
+context = "go"
+body = '''
+func ${1:Middleware}(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		$0
+		next.ServeHTTP(w, r)
+	})
+}
+'''
+
+[[template]]
+abbr = "swag"
+description = "swag annotations for a handler"
+context = "go"
+body = '''
+// ${1:Handler} godoc
+// @Summary      ${2:Summary}
+// @Tags         ${3:items}
+// @Accept       json
+// @Produce      json
+// @Param        id   path      int  true  "ID"
+// @Success      200  {object}  ${4:Item}
+// @Router       /${3:items}/{id} [${5:get}]$0
+'''
+
+[[template]]
+abbr = "jsonresp"
+description = "write a JSON response (net/http)"
+context = "go"
+body = '''
+w.Header().Set("Content-Type", "application/json")
+w.WriteHeader(${1:http.StatusOK})
+json.NewEncoder(w).Encode(${2:data})$0
+'''

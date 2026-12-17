@@ -1,0 +1,111 @@
+name = "Go Web Frameworks"
+description = "Detects Gin, Echo, Fiber, Chi, Gorilla Mux, Beego and Buffalo, with live reload (Air), Swagger docs (swag), framework commands and handler / router / middleware snippets."
+version = "1.0.0"
+author = "Phorge"
+license = "MIT"
+templates = ["templates.toml"]
+
+# go.mod lines name the module path, with /vN for major versions.
+[[frameworks]]
+name = "Gin"
+docs = "https://gin-gonic.com/docs"
+detect = { go = ["github.com/gin-gonic/gin"] }
+
+[[frameworks]]
+name = "Echo"
+docs = "https://echo.labstack.com/docs"
+detect = { go = ["github.com/labstack/echo/v4", "github.com/labstack/echo"] }
+
+[[frameworks]]
+name = "Fiber"
+docs = "https://docs.gofiber.io"
+detect = { go = ["github.com/gofiber/fiber/v3", "github.com/gofiber/fiber/v2", "github.com/gofiber/fiber"] }
+
+[[frameworks]]
+name = "Chi"
+docs = "https://go-chi.io"
+detect = { go = ["github.com/go-chi/chi/v5", "github.com/go-chi/chi"] }
+
+[[frameworks]]
+name = "Gorilla Mux"
+docs = "https://github.com/gorilla/mux"
+detect = { go = ["github.com/gorilla/mux"] }
+
+[[frameworks]]
+name = "Beego"
+console = "bee"
+docs = "https://beego.wiki"
+detect = { go = ["github.com/beego/beego/v2", "github.com/beego/beego"] }
+
+[[frameworks]]
+name = "Buffalo"
+console = "buffalo"
+docs = "https://gobuffalo.io/documentation"
+detect = { files = ["config/buffalo-app.toml"], go = ["github.com/gobuffalo/buffalo"] }
+
+# For every Go web project. Air: go install github.com/air-verse/air@latest
+[[commands]]
+id = "air"
+title = "Run with live reload (Air)"
+run = "air"
+
+[[commands]]
+id = "air-init"
+title = "Create .air.toml"
+run = "air init"
+output = "notify"
+
+# swag: go install github.com/swaggo/swag/cmd/swag@latest
+[[commands]]
+id = "swag"
+title = "Generate Swagger docs (swag init)"
+run = "swag init"
+
+[[commands]]
+id = "swag-fmt"
+title = "Format Swagger comments (swag fmt)"
+run = "swag fmt"
+output = "notify"
+
+# Framework commands (shown only in matching projects).
+[[commands]]
+id = "gin-release"
+title = "Gin: run in release mode"
+run = "go run ."
+framework = "Gin"
+
+[[commands]]
+id = "fiber-prefork"
+title = "Fiber: build the binary"
+run = "go build -o bin/app ."
+framework = "Fiber"
+
+[[commands]]
+id = "bee-run"
+title = "Beego: bee run (live reload)"
+run = "bee run"
+framework = "Beego"
+
+[[commands]]
+id = "bee-generate-routers"
+title = "Beego: generate routers"
+run = "bee generate routers"
+framework = "Beego"
+
+[[commands]]
+id = "buffalo-dev"
+title = "Buffalo: dev server"
+run = "buffalo dev"
+framework = "Buffalo"
+
+[[commands]]
+id = "buffalo-routes"
+title = "Buffalo: list routes"
+run = "buffalo routes"
+framework = "Buffalo"
+
+[[commands]]
+id = "buffalo-migrate"
+title = "Buffalo: run migrations"
+run = "buffalo pop migrate"
+framework = "Buffalo"

@@ -223,6 +223,10 @@ pub struct Detect {
     /// Gems in Gemfile.
     #[serde(default)]
     pub gem: Vec<String>,
+    /// Crates in Cargo.toml ([dependencies], [dev-dependencies],
+    /// [workspace.dependencies]).
+    #[serde(default)]
+    pub cargo: Vec<String>,
 }
 
 impl Detect {
@@ -233,6 +237,7 @@ impl Detect {
             && self.pip.is_empty()
             && self.go.is_empty()
             && self.gem.is_empty()
+            && self.cargo.is_empty()
     }
 }
 
@@ -514,7 +519,7 @@ command = "fix"
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
         let (plugins, errors) = load_plugins(&dir);
         assert!(errors.is_empty(), "{errors:?}");
-        assert_eq!(plugins.len(), 6);
+        assert_eq!(plugins.len(), 8);
         let mut themes = 0;
         for p in &plugins {
             for t in &p.manifest.themes {
