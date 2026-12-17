@@ -383,6 +383,23 @@ impl LanguageServer {
         }
     }
 
+    /// `go install golang.org/x/tools/gopls@latest`
+    pub fn gopls() -> Self {
+        Self {
+            name: "Go".into(),
+            command: "gopls".into(),
+            args: Vec::new(),
+            extensions: vec!["go".into()],
+            ..Self::default()
+        }
+    }
+
+    /// Servers Phorge knows out of the box (a settings entry with the same
+    /// name replaces one, e.g. to turn it off).
+    pub fn builtin() -> Vec<Self> {
+        vec![Self::typescript(), Self::gopls()]
+    }
+
     pub fn handles(&self, path: &std::path::Path) -> bool {
         path.extension().is_some_and(|e| {
             let e = e.to_string_lossy();

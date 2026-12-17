@@ -93,6 +93,7 @@ impl SyntaxTree {
             .map(|t| match self.lang {
                 Lang::Php => outline::compute(t, &self.text),
                 l if l.is_script() => outline::compute_script(t, &self.text),
+                Lang::Go => outline::compute_go(t, &self.text),
                 _ => Vec::new(),
             })
             .unwrap_or_default()
@@ -243,6 +244,36 @@ mod tests {
             Lang::language_id(std::path::Path::new("x/Button.jsx")),
             "javascriptreact"
         );
+    }
+
+    #[test]
+    fn go_parses_highlights_and_outlines() {
+        let go = "package main\n\nimport \"fmt\"\n\nconst Version = \"1.0\"\n\ntype User struct {\n\tName string\n}\n\ntype Greeter interface {\n\tGreet() string\n}\n\nfunc (u *User) Greet() string {\n\treturn fmt.Sprintf(\"hi %s\", u.Name)\n}\n\nfunc main() {\n\tfmt.Println(Version)\n}\n";
+        let t = SyntaxTree::new(Lang::Go, go);
+        assert!(t.errors(5).is_empty(), "{:?}", t.errors(5));
+        let spans = t.highlights();
+        let kind_of = |needle: &str| {
+            let at = go.find(needle).unwrap();
+            spans
+                .iter()
+                .find(|s| s.start <= at && at < s.end)
+                .map(|s| s.kind)
+        };
+        assert_eq!(kind_of("func main"), Some(HighlightKind::Keyword));
+        assert_eq!(kind_of("\"fmt\""), Some(HighlightKind::String));
+        let names: Vec<(OutlineKind, String)> =
+            t.outline().into_iter().map(|i| (i.kind, i.name)).collect();
+        assert_eq!(
+            names,
+            vec![
+                (OutlineKind::Constant, "Version".to_owned()),
+                (OutlineKind::Class, "User".to_owned()),
+                (OutlineKind::Interface, "Greeter".to_owned()),
+                (OutlineKind::Method, "Greet".to_owned()),
+                (OutlineKind::Function, "main".to_owned()),
+            ]
+        );
+        assert_eq!(Lang::language_id(std::path::Path::new("x/main.go")), "go");
     }
 
     #[test]

@@ -17,10 +17,10 @@ fn main() -> anyhow::Result<()> {
     let init = a.get(5).and_then(|j| serde_json::from_str(j).ok());
     let (client, rx) = {
         // `tsc` (TypeScript 7) takes `--lsp --stdio`; others `--stdio`.
-        let args: Vec<String> = if cmd == "tsc" {
-            vec!["--lsp".into(), "--stdio".into()]
-        } else {
-            vec!["--stdio".into()]
+        let args: Vec<String> = match cmd.as_str() {
+            "tsc" => vec!["--lsp".into(), "--stdio".into()],
+            "gopls" => Vec::new(),
+            _ => vec!["--stdio".into()],
         };
         LspClient::spawn(cmd, &args, root, init)?
     };
@@ -40,6 +40,7 @@ fn main() -> anyhow::Result<()> {
                     Some("jsx") => "javascriptreact",
                     Some("ts") => "typescript",
                     Some("js") => "javascript",
+                    Some("go") => "go",
                     _ => "php",
                 };
                 client.did_open(&u, lang, &text, 1)?;

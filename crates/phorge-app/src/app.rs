@@ -852,6 +852,11 @@ impl PhorgeApp {
     /// Every configured server for non-PHP files, plugins' included.
     fn language_servers(&self) -> Vec<phorge_config::LanguageServer> {
         let mut out = self.settings.lsp.servers.clone();
+        for b in phorge_config::LanguageServer::builtin() {
+            if !out.iter().any(|o| o.name == b.name) {
+                out.push(b);
+            }
+        }
         for p in &self.plugins {
             for s in &p.manifest.language_servers {
                 if !out.iter().any(|o| o.name == s.name) {

@@ -12,6 +12,7 @@ pub enum Lang {
     Tsx,
     Css,
     Json,
+    Go,
 }
 
 impl Lang {
@@ -30,6 +31,7 @@ impl Lang {
             "tsx" => Self::Tsx,
             "css" => Self::Css,
             "json" | "jsonc" => Self::Json,
+            "go" => Self::Go,
             _ => return None,
         })
     }
@@ -53,6 +55,7 @@ impl Lang {
             "scss" => "scss",
             "json" => "json",
             "vue" => "vue",
+            "go" => "go",
             "html" => "html",
             _ => "php",
         }
@@ -66,6 +69,19 @@ impl Lang {
             Self::Tsx => "TSX",
             Self::Css => "CSS",
             Self::Json => "JSON",
+            Self::Go => "Go",
+        }
+    }
+
+    /// Languages whose symbols and words are offered to each other in
+    /// completion: PHP, the JavaScript family, Go…
+    pub fn family(self) -> u8 {
+        match self {
+            Self::Php => 0,
+            Self::JavaScript | Self::TypeScript | Self::Tsx => 1,
+            Self::Go => 2,
+            Self::Css => 3,
+            Self::Json => 4,
         }
     }
 
@@ -102,6 +118,10 @@ impl Lang {
             Self::Json => (
                 tree_sitter_json::LANGUAGE.into(),
                 tree_sitter_json::HIGHLIGHTS_QUERY.to_owned(),
+            ),
+            Self::Go => (
+                tree_sitter_go::LANGUAGE.into(),
+                tree_sitter_go::HIGHLIGHTS_QUERY.to_owned(),
             ),
         }
     }

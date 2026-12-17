@@ -318,8 +318,12 @@ pub fn show(
                         if ui.button("+ Add server").clicked() {
                             s.lsp.servers.push(phorge_config::LanguageServer::default());
                         }
-                        if !s.lsp.servers.iter().any(|x| x.name == "TypeScript") && ui.button("+ TypeScript").clicked() {
-                            s.lsp.servers.push(phorge_config::LanguageServer::typescript());
+                        for b in phorge_config::LanguageServer::builtin() {
+                            if !s.lsp.servers.iter().any(|x| x.name == b.name)
+                                && ui.button(format!("+ {}", b.name)).on_hover_text("Built in and on unless listed here: add it to change or turn it off").clicked()
+                            {
+                                s.lsp.servers.push(b);
+                            }
                         }
                     });
                     ui.weak("TypeScript / JavaScript / React: npm install -g typescript typescript-language-server");

@@ -75,8 +75,9 @@ pub fn index_symbols(tx: Sender<TaskEvent>, files: Vec<PathBuf>) {
         let php: Vec<PathBuf> = files
             .into_iter()
             .filter(|p| {
-                phorge_syntax::Lang::from_path(p)
-                    .is_some_and(|l| l == phorge_syntax::Lang::Php || l.is_script())
+                phorge_syntax::Lang::from_path(p).is_some_and(|l| {
+                    matches!(l, phorge_syntax::Lang::Php | phorge_syntax::Lang::Go) || l.is_script()
+                })
             })
             .collect();
         let mut symbols = Vec::new();

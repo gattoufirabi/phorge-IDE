@@ -1,0 +1,54 @@
+name = "Go"
+description = "Go snippets (func, iferr, struct, test, handler…), go run / test / vet / mod tidy, and gofmt on demand or on save. Completion and navigation come from gopls."
+templates = ["templates.toml"]
+
+[[commands]]
+id = "run-file"
+title = "go run current file"
+run = "go run {file}"
+files = "*.go"
+save_before = true
+keybinding = "Ctrl+Alt+Shift+R"
+
+[[commands]]
+id = "run"
+title = "go run ."
+run = "go run ."
+save_before = true
+
+[[commands]]
+id = "test"
+title = "go test ./..."
+run = "go test ./..."
+save_before = true
+
+[[commands]]
+id = "test-package"
+title = "go test (current package)"
+run = "go test -v {dir}"
+files = "*.go"
+save_before = true
+
+[[commands]]
+id = "vet"
+title = "go vet ./..."
+run = "go vet ./..."
+
+[[commands]]
+id = "tidy"
+title = "go mod tidy"
+run = "go mod tidy"
+
+[[commands]]
+id = "fmt"
+title = "Format file with gofmt"
+run = "gofmt"
+files = "*.go"
+input = "file"
+output = "replace_file"
+keybinding = "Ctrl+Alt+Shift+G"
+
+# Uncomment to gofmt every Go file on save.
+# [[on_save]]
+# pattern = "*.go"
+# command = "fmt"

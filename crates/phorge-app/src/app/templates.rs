@@ -32,6 +32,8 @@ pub(super) fn context_of(doc: &Document) -> &'static str {
         "javascript"
     } else if [".ts", ".mts", ".cts"].iter().any(|e| name.ends_with(e)) {
         "typescript"
+    } else if name.ends_with(".go") {
+        "go"
     } else if name.ends_with(".css") || name.ends_with(".scss") {
         "css"
     } else {
@@ -154,16 +156,17 @@ impl PhorgeApp {
         let keywords: &[&str] = match lang {
             Some(phorge_syntax::Lang::Php) => PHP_KEYWORDS,
             Some(l) if l.is_script() => JS_KEYWORDS,
+            Some(phorge_syntax::Lang::Go) => GO_KEYWORDS,
             _ => &[],
         };
         for k in keywords {
             push(&mut items, k, CompletionItemKind::KEYWORD, "keyword".into());
         }
         // Project symbols of the same language family.
-        let script = lang.is_some_and(phorge_syntax::Lang::is_script);
+        let family = lang.map(phorge_syntax::Lang::family);
         for s in &self.symbol_index {
             let same =
-                phorge_syntax::Lang::from_path(&s.path).is_some_and(|l| l.is_script() == script);
+                phorge_syntax::Lang::from_path(&s.path).map(phorge_syntax::Lang::family) == family;
             if !same {
                 continue;
             }
@@ -373,4 +376,77 @@ const JS_KEYWORDS: &[&str] = &[
     "useCallback",
     "useRef",
     "useContext",
+];
+
+const GO_KEYWORDS: &[&str] = &[
+    "break",
+    "case",
+    "chan",
+    "const",
+    "continue",
+    "default",
+    "defer",
+    "else",
+    "fallthrough",
+    "for",
+    "func",
+    "go",
+    "goto",
+    "if",
+    "import",
+    "interface",
+    "map",
+    "package",
+    "range",
+    "return",
+    "select",
+    "struct",
+    "switch",
+    "type",
+    "var",
+    "bool",
+    "byte",
+    "complex128",
+    "error",
+    "float32",
+    "float64",
+    "int",
+    "int8",
+    "int16",
+    "int32",
+    "int64",
+    "rune",
+    "string",
+    "uint",
+    "uint8",
+    "uint16",
+    "uint32",
+    "uint64",
+    "uintptr",
+    "any",
+    "comparable",
+    "true",
+    "false",
+    "nil",
+    "iota",
+    "append",
+    "cap",
+    "clear",
+    "close",
+    "copy",
+    "delete",
+    "len",
+    "make",
+    "max",
+    "min",
+    "new",
+    "panic",
+    "print",
+    "println",
+    "recover",
+    "context",
+    "errors",
+    "fmt",
+    "strings",
+    "strconv",
 ];

@@ -272,7 +272,7 @@ command = "fix"
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
         let (plugins, errors) = load_plugins(&dir);
         assert!(errors.is_empty(), "{errors:?}");
-        assert_eq!(plugins.len(), 4);
+        assert_eq!(plugins.len(), 5);
         let mut themes = 0;
         for p in &plugins {
             for t in &p.manifest.themes {

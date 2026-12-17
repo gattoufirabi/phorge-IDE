@@ -211,6 +211,8 @@ pub fn file(p: &Painter, r: Rect, name: &str) {
         "tsconfig.json" | "jsconfig.json" => {
             return badge(p, r, rgb(0x31, 0x78, 0xc6), white, "{}");
         }
+        "go.mod" | "go.work" => return badge(p, r, rgb(0x00, 0x7d, 0x9c), white, "M"),
+        "go.sum" | "go.work.sum" => return lock(p, r),
         _ => {}
     }
     if lower.ends_with(".blade.php") {
@@ -228,6 +230,7 @@ pub fn file(p: &Painter, r: Rect, name: &str) {
         "ts" | "mts" | "cts" => badge(p, r, rgb(0x31, 0x78, 0xc6), white, "TS"),
         "jsx" | "tsx" => react(p, r),
         "vue" => badge(p, r, rgb(0x41, 0xb8, 0x83), white, "V"),
+        "go" => badge(p, r, rgb(0x00, 0xad, 0xd8), white, "Go"),
         "twig" => badge(p, r, rgb(0x8b, 0xc3, 0x4a), dark, "T"),
         "json" | "jsonc" => glyph(p, r, rgb(0xe0, 0xa0, 0x4c), "{}", 11.0),
         "css" => glyph(p, r, rgb(0x4e, 0x9a, 0xd9), "#", 13.0),

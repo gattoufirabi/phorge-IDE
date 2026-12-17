@@ -1,0 +1,159 @@
+# Go live templates: type the abbreviation, then Tab (or Ctrl+J for the list).
+
+[[template]]
+abbr = "main"
+description = "package main with func main"
+context = "go"
+body = '''
+package main
+
+import "fmt"
+
+func main() {
+	fmt.Println("$1")$0
+}
+'''
+
+[[template]]
+abbr = "fn"
+description = "func"
+context = "go"
+body = '''
+func ${1:name}(${2}) ${3:error} {
+	$0
+}
+'''
+
+[[template]]
+abbr = "meth"
+description = "method"
+context = "go"
+body = '''
+func (${1:r} *${2:Type}) ${3:Name}(${4}) ${5:error} {
+	$0
+}
+'''
+
+[[template]]
+abbr = "iferr"
+description = "if err != nil { return err }"
+context = "go"
+body = '''
+if err != nil {
+	return ${1:err}
+}$0
+'''
+
+[[template]]
+abbr = "errf"
+description = "fmt.Errorf with %w"
+context = "go"
+body = 'fmt.Errorf("${1:doing something}: %w", err)$0'
+
+[[template]]
+abbr = "st"
+description = "struct type"
+context = "go"
+body = '''
+type ${1:Name} struct {
+	${2:Field} ${3:string}
+}$0
+'''
+
+[[template]]
+abbr = "inf"
+description = "interface type"
+context = "go"
+body = '''
+type ${1:Name} interface {
+	${2:Method}() ${3:error}
+}$0
+'''
+
+[[template]]
+abbr = "forr"
+description = "for range"
+context = "go"
+body = '''
+for ${1:_}, ${2:v} := range ${3:items} {
+	$0
+}
+'''
+
+[[template]]
+abbr = "test"
+description = "test function"
+context = "go"
+body = '''
+func Test${1:Name}(t *testing.T) {
+	$0
+}
+'''
+
+[[template]]
+abbr = "tt"
+description = "table-driven test"
+context = "go"
+body = '''
+func Test${1:Name}(t *testing.T) {
+	tests := []struct {
+		name string
+		in   ${2:string}
+		want ${3:string}
+	}{
+		{"${4:case}", ${5}, ${6}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ${7:fn}(tc.in); got != tc.want {
+				t.Errorf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+'''
+
+[[template]]
+abbr = "hf"
+description = "http handler func"
+context = "go"
+body = '''
+func ${1:handle}(w http.ResponseWriter, r *http.Request) {
+	$0
+}
+'''
+
+[[template]]
+abbr = "gof"
+description = "goroutine"
+context = "go"
+body = '''
+go func() {
+	$0
+}()
+'''
+
+[[template]]
+abbr = "sel"
+description = "select"
+context = "go"
+body = '''
+select {
+case ${1:v} := <-${2:ch}:
+	$0
+case <-ctx.Done():
+	return ctx.Err()
+}
+'''
+
+[[template]]
+abbr = "df"
+description = "defer"
+context = "go"
+body = "defer ${1:f.Close()}$0"
+
+[[template]]
+abbr = "pf"
+description = "fmt.Printf"
+context = "go"
+body = 'fmt.Printf("${1:%v}\n", ${2})$0'

@@ -191,6 +191,72 @@ fn collect_script(node: Node<'_>, text: &str, out: &mut Vec<OutlineItem>, top: b
     }
 }
 
+/// Outline of Go: functions, methods, types (structs, interfaces, others)
+/// and top-level constants / variables.
+pub(crate) fn compute_go(tree: &Tree, text: &str) -> Vec<OutlineItem> {
+    let mut out = Vec::new();
+    let root = tree.root_node();
+    let mut cursor = root.walk();
+    let item = |kind, n: Node<'_>| OutlineItem {
+        kind,
+        name: text[n.byte_range()].to_owned(),
+        name_byte: n.start_byte(),
+        children: Vec::new(),
+    };
+    for child in root.named_children(&mut cursor) {
+        match child.kind() {
+            "function_declaration" => out.extend(
+                child
+                    .child_by_field_name("name")
+                    .map(|n| item(OutlineKind::Function, n)),
+            ),
+            "method_declaration" => out.extend(
+                child
+                    .child_by_field_name("name")
+                    .map(|n| item(OutlineKind::Method, n)),
+            ),
+            "type_declaration" => {
+                let mut c = child.walk();
+                for spec in child
+                    .named_children(&mut c)
+                    .filter(|s| matches!(s.kind(), "type_spec" | "type_alias"))
+                {
+                    let Some(name) = spec.child_by_field_name("name") else {
+                        continue;
+                    };
+                    let kind = match spec.child_by_field_name("type").map(|t| t.kind()) {
+                        Some("struct_type") => OutlineKind::Class,
+                        Some("interface_type") => OutlineKind::Interface,
+                        _ => OutlineKind::Trait,
+                    };
+                    out.push(item(kind, name));
+                }
+            }
+            "const_declaration" | "var_declaration" => {
+                let mut c = child.walk();
+                for spec in child.named_children(&mut c) {
+                    let mut specs = vec![spec];
+                    // `var ( … )` wraps its specs in a list.
+                    if spec.kind() == "var_spec_list" {
+                        let mut cc = spec.walk();
+                        specs = spec.named_children(&mut cc).collect();
+                    }
+                    for s in specs
+                        .into_iter()
+                        .filter(|s| matches!(s.kind(), "const_spec" | "var_spec"))
+                    {
+                        if let Some(n) = s.child_by_field_name("name") {
+                            out.push(item(OutlineKind::Constant, n));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 fn push_named_descendants(
     node: Node<'_>,
     kind: &str,

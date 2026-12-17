@@ -24,6 +24,7 @@ macro_rules! bundled {
 pub(super) const BUNDLED: &[Bundled] = &[
     bundled!("react", ["plugin.toml", "templates.toml"]),
     bundled!("nextjs", ["plugin.toml", "templates.toml"]),
+    bundled!("go", ["plugin.toml", "templates.toml"]),
     bundled!(
         "theme-pack",
         [
