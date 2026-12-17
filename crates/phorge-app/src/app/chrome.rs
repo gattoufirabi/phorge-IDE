@@ -72,11 +72,13 @@ impl PhorgeApp {
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    ui.menu_button(RichText::new("☰").size(16.0), |ui| {
-                        chosen = self.menus(ui);
-                    })
-                    .response
-                    .on_hover_text("Main menu");
+                    if self.settings.ui.compact_menu {
+                        ui.menu_button(RichText::new("☰").size(16.0), |ui| {
+                            chosen = self.menus(ui);
+                        })
+                        .response
+                        .on_hover_text("Main menu");
+                    }
 
                     // Project switcher.
                     let project = self

@@ -3274,9 +3274,10 @@ impl eframe::App for PhorgeApp {
 
         let classic = self.settings.ui.classic_layout;
         if self.settings.ui.show_menu_bar {
-            if classic {
+            if classic || !self.settings.ui.compact_menu {
                 self.menu_bar(ctx);
-            } else {
+            }
+            if !classic {
                 self.main_toolbar(ctx);
             }
         }

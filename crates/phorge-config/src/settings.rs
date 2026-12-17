@@ -127,6 +127,8 @@ pub struct UiSettings {
     pub open_project_in: String,
     /// File icons: the name of a plugin's icon pack; empty: built-in.
     pub icon_pack: String,
+    /// The main menus behind a ☰ button instead of a menu bar on top.
+    pub compact_menu: bool,
 }
 
 impl Default for UiSettings {
@@ -150,6 +152,7 @@ impl Default for UiSettings {
             reopen_last_project: true,
             open_project_in: "ask".into(),
             icon_pack: String::new(),
+            compact_menu: false,
         }
     }
 }

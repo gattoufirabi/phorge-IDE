@@ -410,8 +410,16 @@ fn ui_screens() {
         }
     }
 
-    // Main menu, submenus.
-    if ui.click("☰") {
+    // The menu bar on top (no ☰ by default), File menu open.
+    ui.check(
+        ui.find("☰").is_none(),
+        "no ☰ button when the menu bar is shown",
+    );
+    let bar = ["File", "Edit", "View", "Navigate", "Run", "Git"]
+        .iter()
+        .all(|m| ui.find(m).is_some_and(|r| r.min.y < 30.0));
+    ui.check(bar, "the menu bar is fixed at the top");
+    if ui.click("File") {
         ui.shot("08-main-menu");
         ui.key(egui::Key::Escape);
     }

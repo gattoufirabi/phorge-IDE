@@ -70,6 +70,9 @@ pub fn show(
                 section(ui, "Layout", |ui| {
                     ui.checkbox(&mut s.ui.show_menu_bar, "Toolbar / menu bar");
                     ui.checkbox(&mut s.ui.classic_layout, "Classic layout (full menu bar, panel tabs)");
+                    ui.add_enabled_ui(!s.ui.classic_layout, |ui| {
+                        ui.checkbox(&mut s.ui.compact_menu, "Compact main menu (☰ button instead of the menu bar)");
+                    });
                     ui.checkbox(&mut s.ui.show_status_bar, "Status bar");
                     ui.checkbox(&mut s.ui.show_bottom_panel, "Bottom panel");
                     let mut pct = (s.ui.bottom_panel_ratio * 100.0).round();
