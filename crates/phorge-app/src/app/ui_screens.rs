@@ -813,6 +813,46 @@ fn ui_screens() {
         "the preview renders inline code",
     );
     ui.shot("31-markdown-split");
+    // A long line must stay in the editor half, and the divider must drag.
+    let long = format!(
+        "# Rust demo\n\n{}\n\n## Endpoints\n\nText.\n",
+        "A very long line that goes on and on past the divider ".repeat(6)
+    );
+    std::fs::write(rs.join("README.md"), &long).unwrap();
+    ui.app.open_file(&rs.join("README.md"));
+    if let Some(od) = ui.app.docs.get_mut(ui.app.active) {
+        od.doc.text = long.clone();
+        od.doc.version += 1;
+    }
+    ui.settle(0.3);
+    if let Some(h) = ui.find("Endpoints") {
+        let x = h.min.x - 18.0;
+        let (from, to) = (Pos2::new(x, 500.0), Pos2::new(x + 120.0, 500.0));
+        let before = ui.app.md_ratio;
+        let btn = |pos, pressed| Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        ui.run(vec![Event::PointerMoved(from)]);
+        ui.run(vec![btn(from, true)]);
+        for k in 1..=6 {
+            ui.run(vec![Event::PointerMoved(Pos2::new(
+                x + 20.0 * k as f32,
+                500.0,
+            ))]);
+        }
+        ui.run(vec![btn(to, false)]);
+        ui.frames(2);
+        ui.check(
+            ui.app.md_ratio > before + 0.05,
+            "the Markdown divider drags",
+        );
+    } else {
+        ui.check(false, "the preview heading is visible for the drag");
+    }
+    ui.shot("31b-markdown-dragged");
     ui.app.open_file(&rs.join("deploy.sh"));
     ui.settle(0.5);
     ui.check(

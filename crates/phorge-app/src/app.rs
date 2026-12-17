@@ -169,6 +169,8 @@ pub struct PhorgeApp {
     confirm_close: Option<CloseIntent>,
     /// How Markdown files show: source, source + preview, or preview.
     md_view: MdView,
+    /// The editor's share of the width in the Markdown split view.
+    md_ratio: f32,
     allow_close: bool,
     status: Option<(String, f64)>,
 
@@ -283,6 +285,7 @@ impl PhorgeApp {
             settings_open: false,
             confirm_close: None,
             md_view: MdView::Split,
+            md_ratio: 0.5,
             allow_close: false,
             status: None,
             find_bar: FindBar::default(),
@@ -3096,6 +3099,8 @@ impl PhorgeApp {
                     == Some(phorge_syntax::ConfigLang::Markdown)
             });
             let mut md_click = None;
+            // (whole area, editor half, divider x) in the split view.
+            let mut md_split: Option<(egui::Rect, egui::Rect, f32)> = None;
             if is_md {
                 ui.horizontal(|ui| {
                     ui.add_space(8.0);
@@ -3124,15 +3129,23 @@ impl PhorgeApp {
                     let id = egui::Id::new(("md-preview", od.doc.id));
                     let theme = &self.theme;
                     if self.md_view == MdView::Split {
-                        let width = ui.available_width() / 2.0;
-                        egui::SidePanel::right("md-preview")
-                            .resizable(true)
-                            .default_width(width)
-                            .frame(egui::Frame::new().fill(theme::c32(theme.ui.editor_background)))
-                            .show_inside(ui, |ui| {
-                                md_click =
-                                    crate::markdown_view::show(ui, &od.doc.text, theme, base, id);
-                            });
+                        // Two clipped halves: neither side can draw over the other.
+                        let full = ui.available_rect_before_wrap();
+                        let x = (full.left() + full.width() * self.md_ratio).round();
+                        let left =
+                            egui::Rect::from_min_max(full.min, egui::pos2(x - 1.0, full.max.y));
+                        let right =
+                            egui::Rect::from_min_max(egui::pos2(x + 2.0, full.min.y), full.max);
+                        let mut pui = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(right)
+                                .id_salt("md-preview")
+                                .layout(egui::Layout::top_down(egui::Align::Min)),
+                        );
+                        pui.set_clip_rect(right.intersect(ui.clip_rect()));
+                        md_click =
+                            crate::markdown_view::show(&mut pui, &od.doc.text, theme, base, id);
+                        md_split = Some((full, left, x));
                     } else {
                         md_click = crate::markdown_view::show(ui, &od.doc.text, theme, base, id);
                     }
@@ -3140,12 +3153,59 @@ impl PhorgeApp {
             }
             let show_editor = !is_md || self.md_view != MdView::Preview;
             if let Some(od) = self.docs.get_mut(self.active).filter(|_| show_editor) {
-                let out = od.show(ui, &style, popup_open);
+                let out = match md_split {
+                    Some((_, left, _)) => {
+                        let mut eui = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(left)
+                                .id_salt("md-editor")
+                                .layout(*ui.layout()),
+                        );
+                        eui.set_clip_rect(left.intersect(ui.clip_rect()));
+                        od.show(&mut eui, &style, popup_open)
+                    }
+                    None => od.show(ui, &style, popup_open),
+                };
                 gutter_click = out.gutter_click.zip(path.clone());
                 trigger = out.completion_trigger;
                 signature = out.signature_trigger;
                 expand = out.expand_template;
                 ctrl_click = out.ctrl_clicked;
+            }
+            if let Some((full, _, x)) = md_split {
+                // The divider is registered last so it wins over the editor.
+                let handle = egui::Rect::from_min_max(
+                    egui::pos2(x - 4.0, full.min.y),
+                    egui::pos2(x + 5.0, full.max.y),
+                );
+                let r = ui.interact(
+                    handle,
+                    ui.id().with("md-divider"),
+                    egui::Sense::click_and_drag(),
+                );
+                if r.dragged()
+                    && let Some(p) = r.interact_pointer_pos()
+                {
+                    self.md_ratio = ((p.x - full.left()) / full.width()).clamp(0.15, 0.85);
+                }
+                if r.double_clicked() {
+                    self.md_ratio = 0.5;
+                }
+                let active = r.hovered() || r.dragged();
+                if active {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                }
+                let color = if active {
+                    theme::c32(self.theme.ui.accent)
+                } else {
+                    theme::c32(self.theme.ui.border)
+                };
+                ui.painter().vline(
+                    x + 0.5,
+                    full.y_range(),
+                    egui::Stroke::new(if active { 2.0_f32 } else { 1.0_f32 }, color),
+                );
+                ui.allocate_rect(full, egui::Sense::hover());
             }
             if let Some(crate::markdown_view::Clicked::File(p)) = md_click {
                 if p.is_file() {
