@@ -1,12 +1,12 @@
 [Desktop Entry]
 Type=Application
 Name=Phorge
-GenericName=PHP IDE
-Comment=A fast, customizable IDE for PHP, JavaScript, Go and Python
+GenericName=IDE
+Comment=A fast, customizable IDE for PHP, JavaScript / TypeScript, Python and Go
 Exec=phorge %F
 Icon=phorge
 Terminal=false
 Categories=Development;IDE;TextEditor;
 MimeType=text/x-php;application/x-php;text/javascript;application/json;text/x-go;text/x-python;
-Keywords=php;laravel;symfony;ide;editor;
+Keywords=ide;editor;php;laravel;symfony;javascript;typescript;react;nextjs;python;go;golang;
 StartupWMClass=phorge

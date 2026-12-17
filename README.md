@@ -1,8 +1,8 @@
 # Phorge
 
-A fast, fully customizable PHP IDE written in Rust.
+A fast, fully customizable multi-language IDE written in Rust: PHP, JavaScript / TypeScript (React, Next.js), Python and Go.
 
-Phorge covers the core of a PHP IDE: editing, navigation, code intelligence, refactoring, testing, debugging, Git and a terminal.
+Phorge covers the core of a full IDE: editing, navigation, code intelligence, refactoring, testing, debugging, Git and a terminal.
 Every part of the interface is configurable: themes, layout, fonts, behaviour and every key binding.
 
 ## Features

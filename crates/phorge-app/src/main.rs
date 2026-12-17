@@ -1,5 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-//! Phorge: a customizable PHP IDE.
+//! Phorge: a customizable multi-language IDE (PHP, JS / TS, Python, Go).
 //!
 //! Usage: `phorge [PROJECT_DIR | FILE]`
 

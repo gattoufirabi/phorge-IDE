@@ -130,7 +130,7 @@ Installed-Size: $SIZE
 Depends: libc6, libxkbcommon0, libxkbcommon-x11-0, libgl1, libegl1, libwayland-client0, libwayland-egl1, libx11-6, libx11-xcb1, libxcursor1, libxrandr2, libxi6
 Recommends: php-cli, git
 Maintainer: Phorge <phorge@localhost>
-Description: Fast, customizable IDE for PHP, JavaScript, Go and Python
+Description: Fast, customizable IDE for PHP, JavaScript / TypeScript, Python and Go
  Phorge is a Rust IDE with PhpStorm-style features: code intelligence,
  refactoring, debugging, testing, Git, databases and plugins.
 CONTROL

@@ -146,7 +146,7 @@ impl PhorgeApp {
                                     );
                                 });
                                 ui.label(
-                                    RichText::new("A fast, customizable IDE for PHP and the web")
+                                    RichText::new("A fast, customizable IDE for PHP, JavaScript / TypeScript, Python, Go and more")
                                         .color(muted),
                                 );
                             });
