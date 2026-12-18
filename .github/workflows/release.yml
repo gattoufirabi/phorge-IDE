@@ -75,7 +75,7 @@ jobs:
       - name: Build
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
-        run: scripts/build-linux.sh --install-deps
+        run: bash scripts/build-linux.sh --install-deps
       - name: Checksums of the packages
         run: cd dist && for f in *.deb *.AppImage; do [ -f "$f" ] && sha256sum "$f" > "$f.sha256"; done; ls -la
       - uses: actions/upload-artifact@v4
