@@ -472,7 +472,7 @@ fn code_spans(lang: &str, code: &str) -> Vec<HighlightSpan> {
 }
 
 /// A code block as a coloured layout (the editor's first-span rule).
-fn code_job(lang: &str, code: &str, theme: &Theme, font: FontId) -> LayoutJob {
+pub(crate) fn code_job(lang: &str, code: &str, theme: &Theme, font: FontId) -> LayoutJob {
     let mut spans = code_spans(lang, code);
     spans.sort_by_key(|s| s.start);
     let default = c32(theme.ui.text);

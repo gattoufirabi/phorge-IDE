@@ -901,6 +901,83 @@ pub(crate) fn ignore(text: &str, out: &mut Vec<HighlightSpan>) {
     }
 }
 
+/// `{{name}}` inside `line` (at `at`) as variables, the rest as `kind`.
+fn with_vars(line: &str, at: usize, kind: K, out: &mut Vec<HighlightSpan>) {
+    let mut piece = 0;
+    let mut i = 0;
+    while let Some(p) = line[i..].find("{{") {
+        let start = i + p;
+        let Some(len) = line[start..].find("}}") else {
+            break;
+        };
+        push(out, at + piece, at + start, kind);
+        push(out, at + start, at + start + len + 2, K::Variable);
+        i = start + len + 2;
+        piece = i;
+    }
+    push(out, at + piece, at + line.len(), kind);
+}
+
+pub(crate) fn http(text: &str, out: &mut Vec<HighlightSpan>) {
+    // Per block: request line, then headers, then the body.
+    #[derive(PartialEq)]
+    enum At {
+        Start,
+        Headers,
+        Body,
+    }
+    let mut state = At::Start;
+    for (at, line) in lines(text) {
+        let t = line.trim_start();
+        let a = at + line.len() - t.len();
+        if t.starts_with("###") {
+            push(out, a, a + 3, K::Comment);
+            push(out, a + 3, at + line.len(), K::Type);
+            state = At::Start;
+            continue;
+        }
+        if state != At::Body && (t.starts_with('#') || t.starts_with("//")) {
+            push(out, a, at + line.len(), K::Comment);
+            continue;
+        }
+        match state {
+            At::Start => {
+                if t.is_empty() {
+                    continue;
+                }
+                if let Some(def) = t.strip_prefix('@') {
+                    let eq = def.find('=').map_or(def.len(), |e| e + 1);
+                    push(out, a, a + eq + 1, K::Variable);
+                    with_vars(&t[eq + 1..], a + eq + 1, K::String, out);
+                    continue;
+                }
+                let word = t.split_whitespace().next().unwrap_or("");
+                let mut rest = 0;
+                if word.chars().all(|c| c.is_ascii_uppercase()) && !word.is_empty() {
+                    push(out, a, a + word.len(), K::Keyword);
+                    rest = word.len();
+                }
+                with_vars(&t[rest..], a + rest, K::String, out);
+                state = At::Headers;
+            }
+            At::Headers => {
+                if t.is_empty() {
+                    state = At::Body;
+                } else if let Some(colon) = t.find(':') {
+                    push(out, a, a + colon, K::Property);
+                    push(out, a + colon, a + colon + 1, K::Operator);
+                    with_vars(&t[colon + 1..], a + colon + 1, K::Constant, out);
+                }
+            }
+            At::Body => {
+                if t.contains("{{") {
+                    with_vars(t, a, K::String, out);
+                }
+            }
+        }
+    }
+}
+
 // ----- Structure outlines ----------------------------------------------------
 
 fn item(kind: OutlineKind, name: &str, name_byte: usize) -> OutlineItem {
@@ -1118,6 +1195,14 @@ pub fn outline_by_name(name: &str, text: &str) -> Vec<OutlineItem> {
         Some(C::Shell) => script_outline(text, false),
         Some(C::PowerShell) => script_outline(text, true),
         Some(C::Dockerfile) => docker_outline(text),
+        Some(C::Http) => lines(text)
+            .filter_map(|(at, l)| {
+                let t = l.trim_start();
+                let name = t.strip_prefix("###")?.trim();
+                (!name.is_empty())
+                    .then(|| item(OutlineKind::Function, name, at + (l.len() - t.len()) + 3))
+            })
+            .collect(),
         Some(C::Conf | C::Ignore) | None => Vec::new(),
     }
 }
@@ -1316,5 +1401,18 @@ mod tests {
         );
         assert_eq!(language_name("phpunit.xml.dist").as_deref(), Some("XML"));
         assert_eq!(language_name("x.unknown"), None);
+    }
+
+    #[test]
+    fn http_files() {
+        let src = "@base = http://x\n\n### List users\nGET {{base}}/users\nAccept: application/json\n\n{\"q\": \"{{base}}\"}\n";
+        let s = spans(src, http);
+        assert!(has(&s, "@base =", K::Variable));
+        assert!(has(&s, " List users", K::Type));
+        assert!(has(&s, "GET", K::Keyword));
+        assert!(has(&s, "{{base}}", K::Variable));
+        assert!(has(&s, "/users", K::String));
+        assert!(has(&s, "Accept", K::Property));
+        assert_eq!(names(&outline_by_name("api.http", src)), ["List users"]);
     }
 }

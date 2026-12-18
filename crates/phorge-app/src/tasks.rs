@@ -9,6 +9,13 @@ use crossbeam_channel::Sender;
 use phorge_core::{SearchHit, SearchOptions, search_in_files};
 
 pub enum TaskEvent {
+    /// A request of a `.http` file and its answer.
+    Http(
+        Box<(
+            crate::http_client::HttpRequest,
+            Result<crate::http_client::HttpResponse, String>,
+        )>,
+    ),
     /// The latest Phorge release; `manual` when asked from the palette.
     Update {
         manual: bool,

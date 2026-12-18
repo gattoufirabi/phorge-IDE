@@ -16,6 +16,7 @@ mod editor;
 mod find_bar;
 mod framework;
 mod git;
+mod http_client;
 mod icons;
 mod installers;
 mod interpreter;

@@ -19,6 +19,8 @@ pub enum ConfigLang {
     Conf,
     /// `.gitignore`, `.dockerignore`…
     Ignore,
+    /// `.http` / `.rest` request files.
+    Http,
 }
 
 impl ConfigLang {
@@ -39,6 +41,7 @@ impl ConfigLang {
             return Some(Self::Ignore);
         }
         match ext {
+            "http" | "rest" => return Some(Self::Http),
             "toml" => return Some(Self::Toml),
             "sh" | "bash" | "zsh" | "ksh" | "command" => return Some(Self::Shell),
             "ps1" | "psm1" | "psd1" => return Some(Self::PowerShell),
@@ -115,6 +118,7 @@ impl ConfigLang {
             Self::Markdown => "Markdown",
             Self::Conf => "Config",
             Self::Ignore => "Ignore List",
+            Self::Http => "HTTP Requests",
         }
     }
 
@@ -143,6 +147,7 @@ pub fn highlight(text: &str, lang: ConfigLang) -> Vec<HighlightSpan> {
         ConfigLang::Markdown => crate::script_langs::markdown(text, &mut out),
         ConfigLang::Conf => crate::script_langs::conf(text, &mut out),
         ConfigLang::Ignore => crate::script_langs::ignore(text, &mut out),
+        ConfigLang::Http => crate::script_langs::http(text, &mut out),
     }
     out.sort_by_key(|s| s.start);
     out

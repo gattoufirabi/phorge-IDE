@@ -39,6 +39,7 @@ mod debug;
 mod deploy_ui;
 mod docker_ui;
 mod framework_ui;
+mod http_ui;
 mod installer_ui;
 mod intel;
 mod lsp_actions;
@@ -173,6 +174,8 @@ pub struct PhorgeApp {
     md_ratio: f32,
     /// A newer Phorge release, shown in the status bar.
     update: Option<crate::updates::Release>,
+    /// `.http` files: the request being sent and the last answer.
+    http: http_ui::HttpState,
     allow_close: bool,
     status: Option<(String, f64)>,
 
@@ -289,6 +292,7 @@ impl PhorgeApp {
             md_view: MdView::Split,
             md_ratio: 0.5,
             update: None,
+            http: http_ui::HttpState::default(),
             allow_close: false,
             status: None,
             find_bar: FindBar::default(),
@@ -2034,6 +2038,7 @@ impl PhorgeApp {
             "view.composer" => self.show_tab(BottomTab::Composer),
             "view.framework" => self.show_tab(BottomTab::Framework),
             "help.check_updates" => self.check_updates(true),
+            "http.send" => self.send_http_request(),
             "markdown.preview" => {
                 self.md_view = match self.md_view {
                     MdView::Editor => MdView::Split,
@@ -2219,6 +2224,7 @@ impl PhorgeApp {
                 TaskEvent::Docker(ev) => self.on_docker(ev),
                 TaskEvent::Deploy(ev) => self.on_deploy(ev),
                 TaskEvent::Update { manual, result } => self.on_update(manual, result),
+                TaskEvent::Http(done) => self.on_http(*done),
                 TaskEvent::Toolchains { found, current } => {
                     self.on_toolchains(found, current);
                     // The PHP server may have started before the version was known.
@@ -3209,6 +3215,29 @@ impl PhorgeApp {
                     }
                 }
             }
+            let is_http = path
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .is_some_and(|n| http_ui::is_http_file(&n.to_string_lossy()));
+            let mut http_send = false;
+            if is_http {
+                http_send = http_ui::http_bar(&mut self.http, ui);
+                if self.http.last.is_some() {
+                    let full = ui.available_rect_before_wrap();
+                    let x = (full.left() + full.width() * self.md_ratio).round();
+                    let left = egui::Rect::from_min_max(full.min, egui::pos2(x - 1.0, full.max.y));
+                    let right = egui::Rect::from_min_max(egui::pos2(x + 2.0, full.min.y), full.max);
+                    let mut rui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(right)
+                            .id_salt("http-response-half")
+                            .layout(egui::Layout::top_down(egui::Align::Min)),
+                    );
+                    rui.set_clip_rect(right.intersect(ui.clip_rect()));
+                    self.http_response_view(&mut rui);
+                    md_split = Some((full, left, x));
+                }
+            }
             let show_editor = !is_md || self.md_view != MdView::Preview;
             if let Some(od) = self.docs.get_mut(self.active).filter(|_| show_editor) {
                 let out = match md_split {
@@ -3264,6 +3293,9 @@ impl PhorgeApp {
                     egui::Stroke::new(if active { 2.0_f32 } else { 1.0_f32 }, color),
                 );
                 ui.allocate_rect(full, egui::Sense::hover());
+            }
+            if http_send {
+                self.send_http_request();
             }
             if let Some(crate::markdown_view::Clicked::File(p)) = md_click {
                 if p.is_file() {

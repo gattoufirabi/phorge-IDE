@@ -81,6 +81,9 @@ in the palette.
   Actix…
 - **API docs:** in the Framework window, **Export ▾** saves the routes as a Postman collection, an OpenAPI 3 document
   (YAML / JSON), a `.http` request file, or a Markdown API reference.
+- **HTTP requests:** in a `.http` file (the API export writes one), put the caret in a request and click
+  **▶ Send request** (or *Http: Send Request* in the palette). The answer shows on the right: status, time, headers,
+  and the body, pretty-printed when it is JSON. `@name = value` lines define variables used as `{{name}}`.
 - **Database:** the Database window (Alt+3) connects to SQLite, MySQL / MariaDB and PostgreSQL. It reads the
   project's `.env`, and has a SQL console and a results grid with export.
 - **Docker and deploy:** run Compose services and containers from the Docker window, and deploy over SSH to the

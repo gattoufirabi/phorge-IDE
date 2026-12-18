@@ -865,6 +865,48 @@ fn ui_screens() {
     );
     ui.shot("32-shell-script");
 
+    // ---- .http files: send a request to a local server ----
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        if let Ok((mut s, _)) = listener.accept() {
+            let mut buf = [0u8; 4096];
+            let _ = s.read(&mut buf);
+            let body = "{\"users\":[{\"id\":1,\"name\":\"Ada\"}]}";
+            let _ = write!(
+                s,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    std::fs::write(
+        rs.join("api.http"),
+        format!("@baseUrl = http://127.0.0.1:{port}\n\n### List users\nGET {{{{baseUrl}}}}/users\nAccept: application/json\n"),
+    )
+    .unwrap();
+    ui.app.open_file(&rs.join("api.http"));
+    ui.settle(0.3);
+    let sent = ui.click("▶ Send request");
+    ui.check(sent, "`.http` files have a Send request button");
+    for _ in 0..40 {
+        if ui.app.http.last.is_some() {
+            break;
+        }
+        ui.settle(0.25);
+    }
+    ui.settle(0.3);
+    ui.check(
+        ui.find("200 OK").is_some(),
+        "the HTTP response status shows next to the editor",
+    );
+    ui.check(
+        ui.find("Headers (3)").is_some(),
+        "the response headers are listed",
+    );
+    ui.shot("33-http-request");
+
     println!("\n==== UI screens: {} problem(s) ====", ui.problems.len());
     for p in &ui.problems {
         println!("- {p}");

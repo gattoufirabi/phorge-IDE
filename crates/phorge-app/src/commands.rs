@@ -98,6 +98,7 @@ commands! {
     "db.execute" => "Database: Run Statement at Caret",
     "view.framework" => "View: Framework (Routes, Console)",
     "help.check_updates" => "Help: Check for Updates",
+    "http.send" => "Http: Send Request (under the caret of a .http file)",
     "markdown.preview" => "Markdown: Toggle Preview (editor / split / preview)",
     "view.composer" => "View: Composer",
     "test.run_all" => "Tests: Run All",
