@@ -23,9 +23,31 @@ jobs:
       - name: Inno Setup
         shell: pwsh
         run: if (-not (Get-Command ISCC.exe -ErrorAction SilentlyContinue)) { choco install innosetup -y --no-progress }
+      # Optional code signing: add the repository secrets WINDOWS_CERT_PFX
+      # (the .pfx file, base64) and WINDOWS_CERT_PASSWORD. Without them the
+      # build is unsigned, as before.
+      - name: Signing certificate
+        shell: pwsh
+        env:
+          CERT: ${{ secrets.WINDOWS_CERT_PFX }}
+        run: |
+          if ($env:CERT) {
+            $pfx = Join-Path $env:RUNNER_TEMP "phorge-sign.pfx"
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CERT))
+            "PHORGE_SIGN_PFX=$pfx" >> $env:GITHUB_ENV
+            Write-Host "Code signing: on"
+          } else {
+            Write-Host "Code signing: off (no WINDOWS_CERT_PFX secret)"
+          }
       - name: Build
         shell: pwsh
+        env:
+          PHORGE_SIGN_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         run: ./scripts/build-windows.ps1
+      - name: Remove the certificate
+        if: always()
+        shell: pwsh
+        run: if ($env:PHORGE_SIGN_PFX) { Remove-Item -Force $env:PHORGE_SIGN_PFX -ErrorAction SilentlyContinue }
       - name: Checksum of the installer
         shell: bash
         run: cd dist && for f in *-setup.exe; do sha256sum "$f" > "$f.sha256"; done

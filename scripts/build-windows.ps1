@@ -7,6 +7,10 @@
   ./scripts/build-windows.ps1
   ./scripts/build-windows.ps1 -Target aarch64-pc-windows-msvc
   ./scripts/build-windows.ps1 -NoInstaller -OutDir C:\releases
+
+  Code signing (optional): set PHORGE_SIGN_PFX to a .pfx certificate and
+  PHORGE_SIGN_PASSWORD to its password; phorge.exe and the setup.exe are
+  then signed with signtool (Windows SDK) and time-stamped.
 #>
 [CmdletBinding()]
 param(
@@ -26,6 +30,20 @@ if (-not [IO.Path]::IsPathRooted($OutDir)) { $OutDir = Join-Path (Get-Location) 
 $OutDir = [IO.Path]::GetFullPath($OutDir)
 
 function Fail([string]$msg) { Write-Host "error: $msg" -ForegroundColor Red; exit 1 }
+
+# Signs a file when a certificate is configured; otherwise does nothing.
+function Sign-Binary([string]$file) {
+    if (-not $env:PHORGE_SIGN_PFX) { return }
+    $signtool = (Get-Command signtool.exe -ErrorAction SilentlyContinue).Source
+    if (-not $signtool) {
+        $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+    }
+    if (-not $signtool) { Fail "PHORGE_SIGN_PFX is set but signtool.exe was not found (Windows SDK)" }
+    & $signtool sign /f $env:PHORGE_SIGN_PFX /p $env:PHORGE_SIGN_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /d Phorge $file
+    if ($LASTEXITCODE -ne 0) { Fail "signing $file failed" }
+    Write-Host "Signed:    $file" -ForegroundColor Green
+}
 
 if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
     Fail "cargo not found. Install Rust from https://rustup.rs (with the MSVC build tools)."
@@ -56,6 +74,7 @@ $stage = Join-Path $OutDir $Name
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Force $stage | Out-Null
 Copy-Item $exe $stage
+Sign-Binary (Join-Path $stage "phorge.exe")
 Copy-Item (Join-Path $Root "README.md") $stage
 foreach ($f in "LICENSE", "LICENSE.md", "CHANGELOG.md") {
     $p = Join-Path $Root $f
@@ -141,5 +160,6 @@ end;
     & $iscc /Q $iss
     if ($LASTEXITCODE -ne 0) { Fail "Inno Setup failed" }
     Remove-Item $iss
+    Sign-Binary (Join-Path $OutDir "$Name-setup.exe")
     Write-Host "Installer: $(Join-Path $OutDir "$Name-setup.exe")" -ForegroundColor Green
 }

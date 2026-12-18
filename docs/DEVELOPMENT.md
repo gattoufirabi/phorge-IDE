@@ -88,6 +88,23 @@ git tag -a v0.2.0 -m "Phorge 0.2.0" && git push origin v0.2.0
 `.github/workflows/release.yml` then builds the Windows installer and zip and the Linux `.deb`, AppImage and tarball,
 and attaches them, with checksums, to the GitHub release of that tag. It creates the release if it doesn't exist yet.
 
+### Code signing (optional)
+
+Unsigned installers trigger a Windows SmartScreen warning ("Windows protected your PC") until enough people have run
+them. Signing needs a code-signing certificate from a certificate authority (paid), or a signing service such as
+Azure Trusted Signing (paid) or SignPath Foundation (free for open-source projects, on application).
+
+With a `.pfx` certificate, signing is automatic:
+
+- **Locally:** set `PHORGE_SIGN_PFX` (path to the `.pfx`) and `PHORGE_SIGN_PASSWORD`, then run
+  `./scripts/build-windows.ps1`. `phorge.exe` and the setup are signed with `signtool` (Windows SDK) and time-stamped.
+- **On GitHub:** add the repository secrets `WINDOWS_CERT_PFX` (the `.pfx` encoded in base64:
+  `[Convert]::ToBase64String([IO.File]::ReadAllBytes("cert.pfx"))`) and `WINDOWS_CERT_PASSWORD`. The release
+  workflow signs when they are present and builds unsigned otherwise.
+
+A service such as Azure Trusted Signing or SignPath does not hand out a `.pfx`; it needs its own signing step in
+`release.yml` instead.
+
 ## License
 
 MIT, see [LICENSE](../LICENSE).
