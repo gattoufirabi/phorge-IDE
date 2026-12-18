@@ -978,6 +978,287 @@ pub(crate) fn http(text: &str, out: &mut Vec<HighlightSpan>) {
     }
 }
 
+// ----- SQL -----------------------------------------------------------------
+
+/// SQL keywords (MySQL, PostgreSQL and SQLite common ground), upper case.
+pub const SQL_KEYWORDS: &[&str] = &[
+    "SELECT",
+    "FROM",
+    "WHERE",
+    "AND",
+    "OR",
+    "NOT",
+    "IN",
+    "IS",
+    "NULL",
+    "LIKE",
+    "ILIKE",
+    "BETWEEN",
+    "EXISTS",
+    "AS",
+    "ON",
+    "JOIN",
+    "INNER",
+    "LEFT",
+    "RIGHT",
+    "FULL",
+    "OUTER",
+    "CROSS",
+    "NATURAL",
+    "USING",
+    "GROUP",
+    "BY",
+    "ORDER",
+    "ASC",
+    "DESC",
+    "HAVING",
+    "LIMIT",
+    "OFFSET",
+    "UNION",
+    "ALL",
+    "DISTINCT",
+    "INSERT",
+    "INTO",
+    "VALUES",
+    "UPDATE",
+    "SET",
+    "DELETE",
+    "RETURNING",
+    "CREATE",
+    "TABLE",
+    "VIEW",
+    "INDEX",
+    "UNIQUE",
+    "PRIMARY",
+    "KEY",
+    "FOREIGN",
+    "REFERENCES",
+    "CONSTRAINT",
+    "DEFAULT",
+    "CHECK",
+    "ALTER",
+    "ADD",
+    "COLUMN",
+    "DROP",
+    "RENAME",
+    "TO",
+    "TRUNCATE",
+    "IF",
+    "CASE",
+    "WHEN",
+    "THEN",
+    "ELSE",
+    "END",
+    "WITH",
+    "RECURSIVE",
+    "BEGIN",
+    "COMMIT",
+    "ROLLBACK",
+    "TRANSACTION",
+    "GRANT",
+    "REVOKE",
+    "EXPLAIN",
+    "ANALYZE",
+    "TRUE",
+    "FALSE",
+    "CASCADE",
+    "AUTO_INCREMENT",
+    "AUTOINCREMENT",
+    "SERIAL",
+    "OVER",
+    "PARTITION",
+    "WINDOW",
+    "FETCH",
+    "NEXT",
+    "ROWS",
+    "ONLY",
+    "CONFLICT",
+    "DO",
+    "NOTHING",
+    "REPLACE",
+    "TRIGGER",
+    "FUNCTION",
+    "PROCEDURE",
+    "RETURNS",
+    "LANGUAGE",
+    "SCHEMA",
+    "DATABASE",
+    "USE",
+    "SHOW",
+    "DESCRIBE",
+    "PRAGMA",
+];
+
+const SQL_TYPES: &[&str] = &[
+    "INT",
+    "INTEGER",
+    "BIGINT",
+    "SMALLINT",
+    "TINYINT",
+    "DECIMAL",
+    "NUMERIC",
+    "REAL",
+    "FLOAT",
+    "DOUBLE",
+    "PRECISION",
+    "CHAR",
+    "VARCHAR",
+    "TEXT",
+    "BLOB",
+    "BYTEA",
+    "BOOLEAN",
+    "BOOL",
+    "DATE",
+    "TIME",
+    "TIMESTAMP",
+    "TIMESTAMPTZ",
+    "DATETIME",
+    "INTERVAL",
+    "JSON",
+    "JSONB",
+    "UUID",
+    "ENUM",
+    "UNSIGNED",
+    "BIGSERIAL",
+    "MEDIUMTEXT",
+    "LONGTEXT",
+];
+
+pub(crate) fn sql(text: &str, out: &mut Vec<HighlightSpan>) {
+    let b = text.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        match c {
+            b'-' if b.get(i + 1) == Some(&b'-') => {
+                let e = line_end(b, i);
+                push(out, i, e, K::Comment);
+                i = e;
+            }
+            b'#' => {
+                // MySQL comment.
+                let e = line_end(b, i);
+                push(out, i, e, K::Comment);
+                i = e;
+            }
+            b'/' if b.get(i + 1) == Some(&b'*') => {
+                let e = find_from(text, i + 2, "*/").map_or(b.len(), |p| p + 2);
+                push(out, i, e, K::Comment);
+                i = e;
+            }
+            b'\'' => {
+                let mut j = i + 1;
+                while j < b.len() {
+                    if b[j] == b'\'' {
+                        if b.get(j + 1) == Some(&b'\'') {
+                            j += 2;
+                            continue;
+                        }
+                        break;
+                    }
+                    if b[j] == b'\\' {
+                        j += 1;
+                    }
+                    j += 1;
+                }
+                let e = (j + 1).min(b.len());
+                push(out, i, e, K::String);
+                i = e;
+            }
+            b'"' | b'`' | b'[' => {
+                // Quoted identifiers.
+                let close = if c == b'[' { b']' } else { c };
+                let e = b[i + 1..]
+                    .iter()
+                    .position(|&q| q == close || q == b'\n')
+                    .map_or(b.len(), |p| i + p + 2)
+                    .min(b.len());
+                push(out, i, e, K::Property);
+                i = e;
+            }
+            b'$' | b':' | b'?' | b'@' if b.get(i + 1).is_some_and(|n| is_word(*n)) || c == b'?' => {
+                // Parameters: $1, :name, ?, @var.
+                let e = if c == b'?' { i + 1 } else { word_end(b, i + 1) };
+                push(out, i, e, K::Variable);
+                i = e;
+            }
+            _ if c.is_ascii_digit() => {
+                let mut e = i;
+                while e < b.len() && (b[e].is_ascii_alphanumeric() || b[e] == b'.') {
+                    e += 1;
+                }
+                push(out, i, e, K::Number);
+                i = e;
+            }
+            _ if is_word(c) => {
+                let e = word_end(b, i);
+                let w = text[i..e].to_ascii_uppercase();
+                let kind = if SQL_KEYWORDS.contains(&w.as_str()) {
+                    Some(K::Keyword)
+                } else if SQL_TYPES.contains(&w.as_str()) {
+                    Some(K::Type)
+                } else if text[e..].trim_start_matches(' ').starts_with('(') {
+                    Some(K::Function)
+                } else {
+                    None
+                };
+                if let Some(k) = kind {
+                    push(out, i, e, k);
+                }
+                i = e;
+            }
+            b'=' | b'<' | b'>' | b'!' | b'+' | b'*' | b'/' | b'%' | b'|' | b',' | b';' | b'('
+            | b')' | b'.' => {
+                push(out, i, i + 1, K::Operator);
+                i += 1;
+            }
+            _ => i += text[i..].chars().next().map_or(1, char::len_utf8),
+        }
+    }
+}
+
+/// `CREATE TABLE / VIEW / INDEX / FUNCTION … name` statements.
+fn sql_outline(text: &str) -> Vec<OutlineItem> {
+    let mut out = Vec::new();
+    for (at, line) in lines(text) {
+        let t = line.trim_start();
+        let upper = t.to_ascii_uppercase();
+        let Some(rest) = upper.strip_prefix("CREATE ") else {
+            continue;
+        };
+        let rest = rest
+            .trim_start_matches("OR REPLACE ")
+            .trim_start_matches("TEMPORARY ")
+            .trim_start_matches("TEMP ")
+            .trim_start_matches("UNIQUE ");
+        let (kind, after) = if let Some(r) = rest.strip_prefix("TABLE ") {
+            (OutlineKind::Class, r)
+        } else if let Some(r) = rest.strip_prefix("VIEW ") {
+            (OutlineKind::Interface, r)
+        } else if let Some(r) = rest.strip_prefix("INDEX ") {
+            (OutlineKind::Property, r)
+        } else if let Some(r) = rest
+            .strip_prefix("FUNCTION ")
+            .or_else(|| rest.strip_prefix("PROCEDURE "))
+        {
+            (OutlineKind::Function, r)
+        } else {
+            continue;
+        };
+        let after = after.trim_start_matches("IF NOT EXISTS ").trim_start();
+        let start = t.len() - after.len();
+        let name: String = t[start..]
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '"' | '`'))
+            .collect();
+        let name = name.trim_matches(['"', '`']);
+        if !name.is_empty() {
+            out.push(item(kind, name, at + (line.len() - t.len()) + start));
+        }
+    }
+    out
+}
+
 // ----- Structure outlines ----------------------------------------------------
 
 fn item(kind: OutlineKind, name: &str, name_byte: usize) -> OutlineItem {
@@ -1203,6 +1484,7 @@ pub fn outline_by_name(name: &str, text: &str) -> Vec<OutlineItem> {
                     .then(|| item(OutlineKind::Function, name, at + (l.len() - t.len()) + 3))
             })
             .collect(),
+        Some(C::Sql) => sql_outline(text),
         Some(C::Conf | C::Ignore) | None => Vec::new(),
     }
 }
@@ -1414,5 +1696,29 @@ mod tests {
         assert!(has(&s, "/users", K::String));
         assert!(has(&s, "Accept", K::Property));
         assert_eq!(names(&outline_by_name("api.http", src)), ["List users"]);
+    }
+
+    #[test]
+    fn sql_tokens_and_outline() {
+        let src = "-- users\nCREATE TABLE IF NOT EXISTS users (\n  id INTEGER PRIMARY KEY,\n  name VARCHAR(80) NOT NULL\n);\nselect count(*), \"name\" from users where id = $1 and name = 'O''Neil' /* x */;\nCREATE VIEW active AS SELECT 1;\n";
+        let s = spans(src, sql);
+        assert!(has(&s, "-- users", K::Comment));
+        assert!(has(&s, "CREATE", K::Keyword));
+        assert!(has(&s, "INTEGER", K::Type));
+        assert!(
+            has(&s, "VARCHAR", K::Type),
+            "a type, not a function, before ("
+        );
+        assert!(has(&s, "select", K::Keyword), "case-insensitive");
+        assert!(has(&s, "count", K::Function));
+        assert!(has(&s, "\"name\"", K::Property));
+        assert!(has(&s, "$1", K::Variable));
+        assert!(has(&s, "'O''Neil'", K::String));
+        assert!(has(&s, "/* x */", K::Comment));
+        assert!(has(&s, "80", K::Number));
+        assert_eq!(
+            names(&outline_by_name("schema.sql", src)),
+            ["users", "active"]
+        );
     }
 }

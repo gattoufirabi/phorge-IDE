@@ -599,6 +599,13 @@ impl PhorgeApp {
         let path = std::fs::canonicalize(path)
             .map(strip_unc)
             .unwrap_or_else(|_| path.to_path_buf());
+        // SQL files complete table and column names: load the schema.
+        if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("sql"))
+        {
+            self.db_ensure_schema();
+        }
         if let Some(i) = self
             .docs
             .iter()

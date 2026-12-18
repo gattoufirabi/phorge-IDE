@@ -85,7 +85,9 @@ in the palette.
   **▶ Send request** (or *Http: Send Request* in the palette). The answer shows on the right: status, time, headers,
   and the body, pretty-printed when it is JSON. `@name = value` lines define variables used as `{{name}}`.
 - **Database:** the Database window (Alt+3) connects to SQLite, MySQL / MariaDB and PostgreSQL. It reads the
-  project's `.env`, and has a SQL console and a results grid with export.
+  project's `.env`, and has a SQL console and a results grid with export. `.sql` files are highlighted, list their
+  `CREATE TABLE / VIEW` statements in Structure, and complete keywords plus the connected database's tables and
+  columns.
 - **Docker and deploy:** run Compose services and containers from the Docker window, and deploy over SSH to the
   servers set in the project settings.
 - **Config, scripts and docs:** TOML, YAML, INI, `.env`, nginx / Apache configs, XML, Bash and PowerShell are

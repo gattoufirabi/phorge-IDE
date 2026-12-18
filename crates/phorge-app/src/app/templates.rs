@@ -184,12 +184,30 @@ impl PhorgeApp {
                     {
                         &crate::docker::COMPOSE_KEYS
                     }
+                    Some(phorge_syntax::ConfigLang::Sql) => phorge_syntax::SQL_KEYWORDS,
                     _ => &[],
                 }
             }
         };
         for k in keywords {
             push(&mut items, k, CompletionItemKind::KEYWORD, "keyword".into());
+        }
+        // SQL: tables and columns of the connected database.
+        if lang.is_none() && keywords == phorge_syntax::SQL_KEYWORDS {
+            for t in self.db_tables() {
+                let what = if t.view { "view" } else { "table" };
+                push(&mut items, &t.name, CompletionItemKind::CLASS, what.into());
+            }
+            for t in self.db_tables() {
+                for c in &t.columns {
+                    push(
+                        &mut items,
+                        &c.name,
+                        CompletionItemKind::FIELD,
+                        format!("{} · {}", t.name, c.kind),
+                    );
+                }
+            }
         }
         // Project symbols of the same language family.
         let family = lang.map(phorge_syntax::Lang::family);

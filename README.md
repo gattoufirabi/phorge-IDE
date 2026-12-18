@@ -308,11 +308,9 @@ interpreter** to do the same for a connection you add.
 
 Natural next steps:
 
-1. SQL highlighting and completion of table / column names
-2. HTTP client (`.http` files) for trying routes
-3. Profiler (Xdebug snapshots) and a flame graph
-4. Remote development: edit files on the server, not just run there
-5. Plugin API: editor decorations and completion providers for WebAssembly plugins
+1. Profiler (Xdebug snapshots) and a flame graph
+2. Remote development: edit files on the server, not just run there
+3. Plugin API: editor decorations and completion providers for WebAssembly plugins
 
 ## Building releases
 

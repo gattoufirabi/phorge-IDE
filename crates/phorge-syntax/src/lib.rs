@@ -17,7 +17,7 @@ pub use generic::{GenericLang, language_for, line_comment_for, set_languages};
 pub use highlight::{HighlightKind, HighlightSpan};
 pub use lang::Lang;
 pub use outline::{OutlineItem, OutlineKind};
-pub use script_langs::outline_by_name;
+pub use script_langs::{SQL_KEYWORDS, outline_by_name};
 pub use template::{TemplateLang, highlight as highlight_template};
 
 /// Highlights for files the lexers cover (templates, Dockerfile, YAML,

@@ -135,11 +135,12 @@ impl PhorgeApp {
         }
     }
 
-    pub(super) fn database_tab(&mut self, ui: &mut Ui, ctx: &Context) {
+    /// Loads the schema of the selected connection if it is not loaded
+    /// yet; returns the connections and the selected one's name.
+    pub(super) fn db_ensure_schema(&mut self) -> Option<(Vec<DbConnection>, String)> {
         let conns = self.db_connections();
         if conns.is_empty() {
-            ui.weak("No connections. Add one in Settings > Database, or open a Laravel / Symfony project with a .env.");
-            return;
+            return None;
         }
         self.db.selected = self.db.selected.min(conns.len() - 1);
         let current = conns[self.db.selected].name.clone();
@@ -154,6 +155,28 @@ impl PhorgeApp {
             self.db.loading = true;
             database::load_schema(&self.tasks_tx, self.settings.php.executable.clone(), conn);
         }
+        Some((conns, current))
+    }
+
+    /// For the UI tests: a schema without a database.
+    #[cfg(test)]
+    pub(super) fn db_set_schema(&mut self, tables: Vec<Table>) {
+        self.db.schema = Some(Ok(tables));
+    }
+
+    /// Tables of the loaded schema (empty when none is loaded).
+    pub(super) fn db_tables(&self) -> &[Table] {
+        match &self.db.schema {
+            Some(Ok(t)) => t,
+            _ => &[],
+        }
+    }
+
+    pub(super) fn database_tab(&mut self, ui: &mut Ui, ctx: &Context) {
+        let Some((conns, current)) = self.db_ensure_schema() else {
+            ui.weak("No connections. Add one in Settings > Database, or open a Laravel / Symfony project with a .env.");
+            return;
+        };
         // Ctrl+Enter in the console runs the statement at the caret.
         let run_key = self.db.console_focused
             && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));

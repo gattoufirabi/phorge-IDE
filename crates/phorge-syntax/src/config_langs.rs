@@ -21,6 +21,7 @@ pub enum ConfigLang {
     Ignore,
     /// `.http` / `.rest` request files.
     Http,
+    Sql,
 }
 
 impl ConfigLang {
@@ -42,6 +43,7 @@ impl ConfigLang {
         }
         match ext {
             "http" | "rest" => return Some(Self::Http),
+            "sql" | "ddl" | "psql" | "mysql" => return Some(Self::Sql),
             "toml" => return Some(Self::Toml),
             "sh" | "bash" | "zsh" | "ksh" | "command" => return Some(Self::Shell),
             "ps1" | "psm1" | "psd1" => return Some(Self::PowerShell),
@@ -119,6 +121,7 @@ impl ConfigLang {
             Self::Conf => "Config",
             Self::Ignore => "Ignore List",
             Self::Http => "HTTP Requests",
+            Self::Sql => "SQL",
         }
     }
 
@@ -148,6 +151,7 @@ pub fn highlight(text: &str, lang: ConfigLang) -> Vec<HighlightSpan> {
         ConfigLang::Conf => crate::script_langs::conf(text, &mut out),
         ConfigLang::Ignore => crate::script_langs::ignore(text, &mut out),
         ConfigLang::Http => crate::script_langs::http(text, &mut out),
+        ConfigLang::Sql => crate::script_langs::sql(text, &mut out),
     }
     out.sort_by_key(|s| s.start);
     out

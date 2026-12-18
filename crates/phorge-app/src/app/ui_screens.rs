@@ -907,6 +907,48 @@ fn ui_screens() {
     );
     ui.shot("33-http-request");
 
+    // ---- SQL: highlighting, outline, keyword / table / column completion ----
+    std::fs::write(
+        rs.join("schema.sql"),
+        "-- Users and their orders\nCREATE TABLE users (\n  id INTEGER PRIMARY KEY,\n  name VARCHAR(80) NOT NULL\n);\n\nSELECT u.name, count(*) FROM users u\nWHERE u.id = $1 AND u.name LIKE 'A%'\nGROUP BY u.name;\n",
+    )
+    .unwrap();
+    let col = |name: &str, kind: &str| crate::database::Column {
+        name: name.into(),
+        kind: kind.into(),
+        nullable: false,
+        key: String::new(),
+    };
+    ui.app.db_set_schema(vec![crate::database::Table {
+        name: "users".into(),
+        view: false,
+        columns: vec![col("id", "integer"), col("username", "varchar")],
+    }]);
+    ui.app.open_file(&rs.join("schema.sql"));
+    ui.settle(0.3);
+    let (us, sel) = {
+        let app = &ui.app;
+        let od = &app.docs[app.active];
+        let labels = |prefix: &str| -> Vec<String> {
+            app.local_completions(od, prefix)
+                .into_iter()
+                .map(|c| c.label)
+                .collect()
+        };
+        (labels("us"), labels("sel"))
+    };
+    ui.check(us.iter().any(|l| l == "users"), "SQL completes table names");
+    ui.check(
+        us.iter().any(|l| l == "username"),
+        "SQL completes column names",
+    );
+    ui.check(sel.iter().any(|l| l == "SELECT"), "SQL completes keywords");
+    ui.check(
+        ui.find("C  users").is_some(),
+        "CREATE TABLE shows in Structure",
+    );
+    ui.shot("34-sql");
+
     println!("\n==== UI screens: {} problem(s) ====", ui.problems.len());
     for p in &ui.problems {
         println!("- {p}");
