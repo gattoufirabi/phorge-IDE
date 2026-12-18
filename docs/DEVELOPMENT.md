@@ -78,6 +78,16 @@ scripts/build-linux.sh --install-deps   # tar.gz, .deb and AppImage
 
 Each archive gets a `.sha256` file next to it.
 
+On GitHub, `.github/workflows/ci.yml` runs fmt, clippy (`-D warnings`) and the tests on Linux and Windows for every
+push and pull request. To publish a version, raise `version` in `Cargo.toml`, commit, then push a matching tag:
+
+```sh
+git tag -a v0.2.0 -m "Phorge 0.2.0" && git push origin v0.2.0
+```
+
+`.github/workflows/release.yml` then builds the Windows installer and zip and the Linux `.deb`, AppImage and tarball,
+and attaches them, with checksums, to the GitHub release of that tag. It creates the release if it doesn't exist yet.
+
 ## License
 
 MIT, see [LICENSE](../LICENSE).

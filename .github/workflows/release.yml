@@ -1,0 +1,83 @@
+name: Release
+
+# Push a tag like v0.2.0 (matching the version in Cargo.toml) to build the
+# Windows installer, the portable zip and the Linux packages, and attach
+# them to a GitHub release of that tag (created if needed).
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Inno Setup
+        shell: pwsh
+        run: if (-not (Get-Command ISCC.exe -ErrorAction SilentlyContinue)) { choco install innosetup -y --no-progress }
+      - name: Build
+        shell: pwsh
+        run: ./scripts/build-windows.ps1
+      - name: Checksum of the installer
+        shell: bash
+        run: cd dist && for f in *-setup.exe; do sha256sum "$f" > "$f.sha256"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            dist/*.zip
+            dist/*.exe
+            dist/*.sha256
+
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: appimagetool
+        run: |
+          mkdir -p ~/.local/bin
+          curl -fsSL -o ~/.local/bin/appimagetool \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x ~/.local/bin/appimagetool
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Build
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: scripts/build-linux.sh --install-deps
+      - name: Checksums of the packages
+        run: cd dist && for f in *.deb *.AppImage; do [ -f "$f" ] && sha256sum "$f" > "$f.sha256"; done; ls -la
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            dist/*.tar.gz
+            dist/*.deb
+            dist/*.AppImage
+            dist/*.sha256
+
+  publish:
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+          merge-multiple: true
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "Phorge ${TAG#v}" --generate-notes
+          gh release upload "$TAG" files/* --repo "$GITHUB_REPOSITORY" --clobber
