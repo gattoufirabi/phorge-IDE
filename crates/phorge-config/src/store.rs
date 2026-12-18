@@ -72,6 +72,11 @@ impl ConfigStore {
         self.config_dir.join("templates.toml")
     }
 
+    /// Local history: earlier versions of edited files.
+    pub fn history_dir(&self) -> PathBuf {
+        self.data_dir.join("history")
+    }
+
     pub fn plugins_dir(&self) -> PathBuf {
         self.config_dir.join("plugins")
     }

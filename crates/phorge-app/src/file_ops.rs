@@ -112,13 +112,109 @@ pub fn copy_name(path: &Path) -> PathBuf {
 
 /// Copies a file or folder next to itself; returns the copy's path.
 pub fn duplicate(path: &Path) -> io::Result<PathBuf> {
-    let target = copy_name(path);
+    copy_into(path, path.parent().unwrap_or(Path::new(".")))
+}
+
+/// Refuses to put a folder inside itself (or one of its own subfolders).
+fn check_not_inside(path: &Path, dir: &Path) -> io::Result<()> {
+    if path.is_dir() && dir.starts_with(path) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "A folder cannot go inside itself",
+        ));
+    }
+    Ok(())
+}
+
+/// Copies a file or folder into `dir`; a name already taken there gets
+/// " copy" (as Duplicate does). Returns the copy's path.
+pub fn copy_into(path: &Path, dir: &Path) -> io::Result<PathBuf> {
+    check_not_inside(path, dir)?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "No file name"))?;
+    let mut target = dir.join(name);
+    if target.exists() {
+        target = copy_name(&target);
+    }
     if path.is_dir() {
         copy_dir(path, &target)?;
     } else {
         std::fs::copy(path, &target)?;
     }
     Ok(target)
+}
+
+/// Moves a file or folder into `dir`; returns its new path.
+pub fn move_into(path: &Path, dir: &Path) -> io::Result<PathBuf> {
+    check_not_inside(path, dir)?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "No file name"))?;
+    let target = dir.join(name);
+    if target == path {
+        return Ok(target);
+    }
+    if target.exists() {
+        return Err(exists_err(&target));
+    }
+    std::fs::rename(path, &target)?;
+    Ok(target)
+}
+
+/// Moves a file or folder to the Recycle Bin / Trash with the system's own
+/// tool, so it can be restored from there.
+pub fn to_trash(path: &Path) -> io::Result<()> {
+    use std::process::Command;
+    let mut cmd = if cfg!(windows) {
+        // The path goes in through the environment: no quoting to get wrong.
+        let method = if path.is_dir() {
+            "DeleteDirectory"
+        } else {
+            "DeleteFile"
+        };
+        let mut c = Command::new("powershell");
+        c.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &format!(
+                "Add-Type -AssemblyName Microsoft.VisualBasic; \
+                 [Microsoft.VisualBasic.FileIO.FileSystem]::{method}($env:PHORGE_TRASH_PATH, 'OnlyErrorDialogs', 'SendToRecycleBin')"
+            ),
+        ])
+        .env("PHORGE_TRASH_PATH", path);
+        c
+    } else if cfg!(target_os = "macos") {
+        let mut c = Command::new("osascript");
+        c.args([
+            "-e",
+            "on run argv",
+            "-e",
+            "tell application \"Finder\" to delete POSIX file (item 1 of argv)",
+            "-e",
+            "end run",
+        ])
+        .arg(path);
+        c
+    } else {
+        let mut c = Command::new("gio");
+        c.args(["trash", "--"]).arg(path);
+        c
+    };
+    crate::tasks::no_window(&mut cmd);
+    let out = cmd
+        .output()
+        .map_err(|e| io::Error::new(e.kind(), format!("Cannot reach the system trash: {e}")))?;
+    if out.status.success() && !path.exists() {
+        return Ok(());
+    }
+    let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+    Err(io::Error::other(if err.is_empty() {
+        "The system did not move it to the trash".to_owned()
+    } else {
+        err
+    }))
 }
 
 fn copy_dir(from: &Path, to: &Path) -> io::Result<()> {
@@ -211,6 +307,41 @@ mod tests {
         assert!(!c1.exists());
         delete(&dc).unwrap();
         assert!(!dc.exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn move_and_copy_into() {
+        let d = tmp("move");
+        let a = create_file(&d, "a/x.txt").unwrap();
+        let b = create_dir(&d, "b").unwrap();
+        let moved_to = move_into(&a, &b).unwrap();
+        assert_eq!(moved_to, b.join("x.txt"));
+        assert!(!a.exists() && moved_to.is_file());
+        // Same folder: nothing to do.
+        assert_eq!(move_into(&moved_to, &b).unwrap(), moved_to);
+        // Name taken: a move refuses, a copy picks "x copy.txt".
+        create_file(&d, "a/x.txt").unwrap();
+        assert!(move_into(&d.join("a/x.txt"), &b).is_err());
+        let c = copy_into(&d.join("a/x.txt"), &b).unwrap();
+        assert_eq!(c.file_name().unwrap(), "x copy.txt");
+        // A folder cannot go inside itself.
+        let inner = create_dir(&d, "a/inner").unwrap();
+        assert!(move_into(&d.join("a"), &inner).is_err());
+        assert!(copy_into(&d.join("a"), &inner).is_err());
+        let folder = copy_into(&d.join("a"), &b).unwrap();
+        assert!(folder.join("x.txt").is_file());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Uses the real Recycle Bin / Trash, so it is not run by default.
+    #[test]
+    #[ignore = "moves a temporary file to the real trash"]
+    fn trash_a_file() {
+        let d = tmp("trash");
+        let f = create_file(&d, "phorge trash test.txt").unwrap();
+        to_trash(&f).unwrap();
+        assert!(!f.exists());
         let _ = std::fs::remove_dir_all(&d);
     }
 

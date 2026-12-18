@@ -18,6 +18,8 @@ commands! {
     "file.new_folder" => "File: New Folder in Project…",
     "file.rename" => "File: Rename File…",
     "file.delete" => "File: Delete File…",
+    "file.local_history" => "File: Local History…",
+    "file.recently_deleted" => "File: Recently Deleted (Local History)…",
     "file.open" => "File: Open File…",
     "file.save" => "File: Save",
     "file.save_as" => "File: Save As…",

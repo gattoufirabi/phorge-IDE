@@ -6,7 +6,7 @@ use egui::{CollapsingHeader, RichText, Ui};
 use phorge_core::{FileNode, SearchHit};
 use phorge_syntax::OutlineItem;
 
-/// What the project tree's context menu asked for.
+/// What the project tree's context menu (or a drag and drop) asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TreeAction {
     NewFile(PathBuf),
@@ -15,66 +15,157 @@ pub enum TreeAction {
     Duplicate(PathBuf),
     Delete(PathBuf),
     Reveal(PathBuf),
+    /// Move a file or folder into a folder (drag and drop, cut + paste).
+    Move(PathBuf, PathBuf),
+    Cut(PathBuf),
+    Copy(PathBuf),
+    /// Paste the cut or copied item into this folder.
+    Paste(PathBuf),
+    LocalHistory(PathBuf),
+}
+
+/// The payload of a tree drag: the file or folder being moved.
+#[derive(Debug, Clone)]
+struct TreeDrag(PathBuf);
+
+/// What every tree row needs: the active file, and where clicks go.
+pub struct TreeCtx<'a> {
+    pub active: Option<&'a Path>,
+    pub open: &'a mut Option<PathBuf>,
+    pub action: &'a mut Option<TreeAction>,
+    /// Whether something was cut or copied (Paste is enabled).
+    pub can_paste: bool,
 }
 
 /// The project tree, JetBrains style: chevrons, painted file-type icons,
 /// full-row selection. Folders on the active file's path start expanded.
-pub fn project_tree(
-    ui: &mut Ui,
-    root: &FileNode,
-    active: Option<&Path>,
-    open: &mut Option<PathBuf>,
-    action: &mut Option<TreeAction>,
-) {
+/// Rows drag onto folders to move them.
+pub fn project_tree(ui: &mut Ui, root: &FileNode, tc: &mut TreeCtx<'_>) {
     ui.spacing_mut().item_spacing.y = 0.0;
-    if folder_row(ui, root, 0, true, active, action) {
-        tree_children(ui, root, 1, active, open, action);
+    if folder_row(ui, root, 0, true, tc) {
+        tree_children(ui, root, 1, tc);
+    }
+    // The dragged item's name follows the pointer.
+    if let Some(drag) = egui::DragAndDrop::payload::<TreeDrag>(ui.ctx())
+        && let Some(pos) = ui.ctx().pointer_interact_pos()
+    {
+        let name = drag
+            .0
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let painter = ui.ctx().layer_painter(egui::LayerId::new(
+            egui::Order::Tooltip,
+            egui::Id::new("tree-drag"),
+        ));
+        let v = ui.visuals();
+        let galley = painter.layout_no_wrap(
+            name,
+            egui::TextStyle::Body.resolve(ui.style()),
+            v.strong_text_color(),
+        );
+        let rect = egui::Rect::from_min_size(pos + egui::vec2(14.0, 6.0), galley.size())
+            .expand2(egui::vec2(6.0, 3.0));
+        painter.rect_filled(rect, 4.0, v.window_fill);
+        painter.rect_stroke(rect, 4.0, v.window_stroke, egui::StrokeKind::Inside);
+        painter.galley(
+            rect.min + egui::vec2(6.0, 3.0),
+            galley,
+            v.strong_text_color(),
+        );
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    }
+}
+
+/// Drag source and drop target of one row. Dropping on a file drops into
+/// its folder.
+fn drag_and_drop(
+    ui: &Ui,
+    resp: &egui::Response,
+    path: &Path,
+    drop_dir: &Path,
+    root: bool,
+    tc: &mut TreeCtx<'_>,
+) {
+    if !root && resp.drag_started() {
+        egui::DragAndDrop::set_payload(ui.ctx(), TreeDrag(path.to_path_buf()));
+    }
+    let fits = |d: &TreeDrag| d.0.parent() != Some(drop_dir) && !drop_dir.starts_with(&d.0);
+    if let Some(d) = resp.dnd_hover_payload::<TreeDrag>()
+        && fits(&d)
+    {
+        ui.painter().rect_stroke(
+            resp.rect,
+            3.0,
+            ui.visuals().selection.stroke,
+            egui::StrokeKind::Inside,
+        );
+    }
+    if let Some(d) = resp.dnd_release_payload::<TreeDrag>()
+        && fits(&d)
+    {
+        *tc.action = Some(TreeAction::Move(d.0.clone(), drop_dir.to_path_buf()));
     }
 }
 
 /// The right-click menu of a tree row. `dir` is where new items go.
-fn item_menu(ui: &mut Ui, path: &Path, dir: &Path, root: bool, action: &mut Option<TreeAction>) {
-    let mut pick = |ui: &mut Ui, label: &str, a: TreeAction| {
-        if ui.button(label).clicked() {
+fn item_menu(ui: &mut Ui, path: &Path, dir: &Path, root: bool, tc: &mut TreeCtx<'_>) {
+    let action = &mut *tc.action;
+    let mut pick = |ui: &mut Ui, label: &str, enabled: bool, a: TreeAction| {
+        if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
             *action = Some(a);
             ui.close();
         }
     };
-    pick(ui, "New File…", TreeAction::NewFile(dir.to_path_buf()));
-    pick(ui, "New Folder…", TreeAction::NewFolder(dir.to_path_buf()));
+    let p = || path.to_path_buf();
+    pick(
+        ui,
+        "New File…",
+        true,
+        TreeAction::NewFile(dir.to_path_buf()),
+    );
+    pick(
+        ui,
+        "New Folder…",
+        true,
+        TreeAction::NewFolder(dir.to_path_buf()),
+    );
     ui.separator();
     if !root {
-        pick(ui, "Rename…", TreeAction::Rename(path.to_path_buf()));
-        pick(ui, "Duplicate", TreeAction::Duplicate(path.to_path_buf()));
-        pick(ui, "Delete…", TreeAction::Delete(path.to_path_buf()));
+        pick(ui, "Cut", true, TreeAction::Cut(p()));
+        pick(ui, "Copy", true, TreeAction::Copy(p()));
+    }
+    pick(
+        ui,
+        "Paste",
+        tc.can_paste,
+        TreeAction::Paste(dir.to_path_buf()),
+    );
+    ui.separator();
+    if !root {
+        pick(ui, "Rename…", true, TreeAction::Rename(p()));
+        pick(ui, "Duplicate", true, TreeAction::Duplicate(p()));
+        pick(ui, "Delete…", true, TreeAction::Delete(p()));
         ui.separator();
+    }
+    if !path.is_dir() {
+        pick(ui, "Local History…", true, TreeAction::LocalHistory(p()));
     }
     if ui.button("Copy path").clicked() {
         ui.ctx().copy_text(path.display().to_string());
         ui.close();
     }
-    pick(
-        ui,
-        "Reveal in file manager",
-        TreeAction::Reveal(path.to_path_buf()),
-    );
+    pick(ui, "Reveal in file manager", true, TreeAction::Reveal(p()));
 }
 
-fn tree_children(
-    ui: &mut Ui,
-    node: &FileNode,
-    depth: usize,
-    active: Option<&Path>,
-    open: &mut Option<PathBuf>,
-    action: &mut Option<TreeAction>,
-) {
+fn tree_children(ui: &mut Ui, node: &FileNode, depth: usize, tc: &mut TreeCtx<'_>) {
     for child in &node.children {
         if child.is_dir {
-            if folder_row(ui, child, depth, false, active, action) {
-                tree_children(ui, child, depth + 1, active, open, action);
+            if folder_row(ui, child, depth, false, tc) {
+                tree_children(ui, child, depth + 1, tc);
             }
         } else {
-            let selected = active == Some(child.path.as_path());
+            let selected = tc.active == Some(child.path.as_path());
             let resp = tree_row(
                 ui,
                 depth,
@@ -84,9 +175,10 @@ fn tree_children(
                 None,
             );
             if resp.clicked() {
-                *open = Some(child.path.clone());
+                *tc.open = Some(child.path.clone());
             }
-            resp.context_menu(|ui| item_menu(ui, &child.path, &node.path, false, action));
+            drag_and_drop(ui, &resp, &child.path, &node.path, false, tc);
+            resp.context_menu(|ui| item_menu(ui, &child.path, &node.path, false, tc));
         }
     }
 }
@@ -118,11 +210,10 @@ fn folder_row(
     node: &FileNode,
     depth: usize,
     root: bool,
-    active: Option<&Path>,
-    action: &mut Option<TreeAction>,
+    tc: &mut TreeCtx<'_>,
 ) -> bool {
     let id = tree_id(&node.path);
-    let default = root || active.is_some_and(|a| a.starts_with(&node.path));
+    let default = root || tc.active.is_some_and(|a| a.starts_with(&node.path));
     let expanded = ui.data_mut(|d| *d.get_temp_mut_or(id, default));
     let resp = tree_row(
         ui,
@@ -141,7 +232,8 @@ fn folder_row(
     if resp.clicked() {
         ui.data_mut(|d| d.insert_temp(id, !expanded));
     }
-    resp.context_menu(|ui| item_menu(ui, &node.path, &node.path, root, action));
+    drag_and_drop(ui, &resp, &node.path, &node.path, root, tc);
+    resp.context_menu(|ui| item_menu(ui, &node.path, &node.path, root, tc));
     expanded
 }
 
@@ -163,7 +255,8 @@ fn tree_row(
     });
     let indent = 4.0 + depth as f32 * 16.0;
     let width = ui.available_width().max(indent + 40.0 + text_w + 8.0);
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click_and_drag());
     resp.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, name)
     });

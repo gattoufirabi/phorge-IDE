@@ -282,15 +282,43 @@ impl Ui {
         true
     }
 
-    /// Right-clicks the project tree row labelled `label` (its context menu).
-    fn right_click(&mut self, label: &str) -> bool {
-        self.frames(2);
-        let tree_row = self
-            .widgets
+    /// The project tree row labelled `label` (not a tab of the same name).
+    fn tree_row(&self, label: &str) -> Option<Rect> {
+        self.widgets
             .iter()
             .rev()
             .find(|(l, r)| l == label && r.min.x < 320.0 && r.width() > 0.0)
-            .map(|(_, r)| *r);
+            .map(|(_, r)| *r)
+    }
+
+    /// Drags one project tree row onto another.
+    fn drag_row(&mut self, from: &str, to: &str) {
+        self.frames(2);
+        let (Some(a), Some(b)) = (self.tree_row(from), self.tree_row(to)) else {
+            self.problems
+                .push(format!("cannot drag tree row {from:?} onto {to:?}"));
+            return;
+        };
+        let btn = |pos, pressed| Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let (p, q) = (a.center(), b.center());
+        self.run(vec![Event::PointerMoved(p)]);
+        self.run(vec![btn(p, true)]);
+        for t in 1..=8 {
+            self.run(vec![Event::PointerMoved(p + (q - p) * (t as f32 / 8.0))]);
+        }
+        self.run(vec![btn(q, false)]);
+        self.frames(3);
+    }
+
+    /// Right-clicks the project tree row labelled `label` (its context menu).
+    fn right_click(&mut self, label: &str) -> bool {
+        self.frames(2);
+        let tree_row = self.tree_row(label);
         let Some(r) = tree_row else {
             self.problems
                 .push(format!("no widget labelled {label:?} to right-click"));
@@ -388,6 +416,7 @@ fn ui_screens() {
     let app = PhorgeApp::new(&cc, None);
     // Community plugins the test installs persist in its config: remove
     // them so each run installs them afresh.
+    let _ = std::fs::remove_dir_all(app.store.history_dir());
     let plugins = app.store.plugins_dir();
     let stale = ["vivid-icons", "ruby-rails"]
         .iter()
@@ -1043,15 +1072,82 @@ fn ui_screens() {
             .is_some_and(|p| p.ends_with("src/handlers/accounts.rs")),
         "the open tab follows the renamed file",
     );
+    // Local history: the empty original, then two saves.
+    for text in ["fn first() {}\n", "fn second() {}\n"] {
+        let i = ui.app.active;
+        ui.app.docs[i].set_text(text.into());
+        ui.app.run_command(&ui.ctx.clone(), "file.save");
+        ui.frames(2);
+    }
+    if ui.right_click("accounts.rs") && ui.click("Local History…") {
+        ui.settle(0.3);
+    }
+    ui.check(
+        ui.app.local_history.open && ui.app.local_history.versions.len() == 3,
+        "Local History lists the original and both saves",
+    );
+    ui.app.local_history.selected = 1;
+    ui.frames(3);
+    ui.shot("38-local-history");
+    ui.click("Restore this version");
+    ui.frames(2);
+    ui.check(
+        ui.app.docs[ui.app.active].doc.text == "fn first() {}\n",
+        "Restore puts the chosen version back in the editor",
+    );
+    ui.app.run_command(&ui.ctx.clone(), "file.save");
+    ui.app.local_history.open = false;
+    ui.frames(2);
+
     if ui.right_click("accounts.rs") && ui.click("Duplicate") {
         ui.settle(0.3);
     }
     let copy = rs.join("src/handlers/accounts copy.rs");
     ui.check(copy.is_file(), "Duplicate copies the file next to itself");
+
+    // Drag and drop: the copy onto the src folder.
+    ui.drag_row("accounts copy.rs", "src");
+    ui.settle(0.3);
+    let dropped = rs.join("src/accounts copy.rs");
+    ui.check(
+        dropped.is_file() && !copy.exists(),
+        "dragging a file onto a folder moves it there",
+    );
+    ui.check(
+        ui.app
+            .docs
+            .iter()
+            .any(|d| d.doc.path.as_deref() == Some(dropped.as_path())),
+        "the open tab follows the moved file",
+    );
+
+    // Cut + paste moves, copy + paste copies.
+    if ui.right_click("accounts copy.rs") && ui.click("Cut") {
+        ui.frames(2);
+    }
+    if ui.right_click("handlers") && ui.click("Paste") {
+        ui.settle(0.3);
+    }
+    ui.check(
+        copy.is_file() && !dropped.exists(),
+        "Cut and Paste moves the file",
+    );
+    if ui.right_click("main.rs") && ui.click("Copy") {
+        ui.frames(2);
+    }
+    if ui.right_click("handlers") && ui.click("Paste") {
+        ui.settle(0.3);
+    }
+    ui.check(
+        rs.join("src/handlers/main.rs").is_file() && rs.join("src/main.rs").is_file(),
+        "Copy and Paste copies the file",
+    );
+
     if ui.right_click("handlers") && ui.click("Delete…") {
         ui.frames(3);
         ui.shot("37-delete-dialog");
-        ui.click("Delete");
+        // Never the real Recycle Bin from a test.
+        ui.click("Delete permanently");
         ui.settle(0.3);
     }
     ui.check(
@@ -1068,6 +1164,30 @@ fn ui_screens() {
         "tabs of deleted files close",
     );
     ui.shot("38-after-file-ops");
+
+    // The deleted file is still in Local History, and comes back.
+    ui.app.run_command(&ui.ctx.clone(), "file.recently_deleted");
+    ui.frames(3);
+    let listed = ui
+        .app
+        .local_history
+        .deleted
+        .iter()
+        .any(|p| p.ends_with("src/handlers/accounts.rs"));
+    ui.check(listed, "Recently Deleted lists the deleted file");
+    ui.shot("39-recently-deleted");
+    if ui.click("accounts.rs") {
+        ui.frames(3);
+        ui.click("Restore the deleted file");
+        ui.settle(0.3);
+    }
+    ui.check(
+        std::fs::read_to_string(rs.join("src/handlers/accounts.rs"))
+            .is_ok_and(|t| t == "fn first() {}\n"),
+        "a deleted file is restored from Local History",
+    );
+    ui.app.local_history.open = false;
+    ui.frames(2);
 
     println!("\n==== UI screens: {} problem(s) ====", ui.problems.len());
     for p in &ui.problems {

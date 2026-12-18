@@ -22,6 +22,7 @@ mod icons;
 mod installers;
 mod interpreter;
 mod js;
+mod local_history;
 mod markdown_view;
 mod palette;
 mod panels;

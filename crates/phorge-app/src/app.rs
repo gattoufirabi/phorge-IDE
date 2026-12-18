@@ -31,6 +31,7 @@ macro_rules! active_lsp {
 mod api_export_ui;
 mod file_dialog;
 mod file_ops_ui;
+mod history_ui;
 use file_dialog::FileDialog;
 mod chrome;
 mod community_ui;
@@ -188,6 +189,9 @@ pub struct PhorgeApp {
     file_op: Option<file_ops_ui::FileOpDialog>,
     /// A path the project tree should expand to on its next frame.
     tree_reveal: Option<PathBuf>,
+    local_history: history_ui::HistoryState,
+    /// A tree item cut (true) or copied, waiting for Paste.
+    tree_clip: Option<(PathBuf, bool)>,
     pending_rename: Option<refactor::PendingRename>,
     replace_plan: Option<refactor::ReplacePlan>,
     references: References,
@@ -305,6 +309,8 @@ impl PhorgeApp {
             rename: None,
             file_op: None,
             tree_reveal: None,
+            local_history: Default::default(),
+            tree_clip: None,
             pending_rename: None,
             replace_plan: None,
             references: References::default(),
@@ -649,6 +655,13 @@ impl PhorgeApp {
 
     fn save_doc_with(&mut self, i: usize, ctx: &Context, hooks: bool) -> bool {
         let editor_settings = self.settings.editor.clone();
+        // Local history: the text on disk before the first save is kept too.
+        if let Some(path) = self.docs.get(i).and_then(|d| d.doc.path.clone())
+            && self.history().list(&path).is_empty()
+            && let Ok(disk) = std::fs::read_to_string(&path)
+        {
+            self.snapshot(&path, &disk, "original");
+        }
         let Some(od) = self.docs.get_mut(i) else {
             return false;
         };
@@ -665,6 +678,7 @@ impl PhorgeApp {
         }
         let path = od.doc.path.clone().unwrap_or_default();
         let is_php = od.doc.is_php();
+        self.snapshot(&path, &self.docs[i].doc.text, "save");
         if let (Some(lsp), Ok(u)) = (
             pick_lsp(&self.lsp, &self.servers, &path, is_php),
             uri::from_path(&path),
@@ -1916,6 +1930,11 @@ impl PhorgeApp {
                     None => self.notify("Open a project folder first".into()),
                 }
             }
+            "file.local_history" => match self.active_file() {
+                Some(p) => self.show_history(p),
+                None => self.notify("The active tab has no file on disk".into()),
+            },
+            "file.recently_deleted" => self.show_deleted(),
             "file.rename" | "file.delete" => {
                 let kind = if id == "file.delete" {
                     file_ops_ui::FileOpKind::Delete
@@ -2416,6 +2435,10 @@ impl PhorgeApp {
             Sep,
             Item("file.rename"),
             Item("file.delete"),
+            Sub(
+                "Local History",
+                &[Item("file.local_history"), Item("file.recently_deleted")],
+            ),
             Sep,
             Item("file.close"),
             Item("project.close"),
@@ -2877,9 +2900,12 @@ impl PhorgeApp {
                                 panels::project_tree(
                                     ui,
                                     &p.tree.root,
-                                    active_path.as_deref(),
-                                    &mut open,
-                                    &mut tree_action,
+                                    &mut panels::TreeCtx {
+                                        active: active_path.as_deref(),
+                                        open: &mut open,
+                                        action: &mut tree_action,
+                                        can_paste: self.tree_clip.is_some(),
+                                    },
                                 );
                             }
                             None => {
@@ -3640,6 +3666,7 @@ impl eframe::App for PhorgeApp {
         self.installer_window(ctx);
         self.rename_dialog(ctx);
         self.file_op_dialog(ctx);
+        self.history_window(ctx);
         self.replace_files_dialog(ctx);
         self.close_window_on_escape(ctx);
         self.sync_lsp();

@@ -26,6 +26,17 @@ pub struct FileOpDialog {
     pub name: String,
     pub focus: bool,
     pub error: Option<String>,
+    /// Delete: skip the Recycle Bin / Trash.
+    pub permanent: bool,
+}
+
+/// What the system calls its bin, for labels.
+pub fn trash_name() -> &'static str {
+    if cfg!(windows) {
+        "Recycle Bin"
+    } else {
+        "Trash"
+    }
 }
 
 impl FileOpDialog {
@@ -41,6 +52,7 @@ impl FileOpDialog {
             name,
             focus: true,
             error: None,
+            permanent: false,
         }
     }
 }
@@ -69,6 +81,44 @@ impl PhorgeApp {
                 }
                 Err(e) => self.notify(format!("Duplicate failed: {e}")),
             },
+            TreeAction::Move(from, dir) => match file_ops::move_into(&from, &dir) {
+                Ok(to) if to == from => {}
+                Ok(to) => {
+                    self.retarget_docs(&from, &to);
+                    self.after_file_change(Some(&to));
+                    self.notify(format!("Moved to {}", to.display()));
+                }
+                Err(e) => self.notify(format!("Move failed: {e}")),
+            },
+            TreeAction::Cut(p) => {
+                self.notify(format!(
+                    "Cut {} — Paste into a folder to move it",
+                    file_name(&p)
+                ));
+                self.tree_clip = Some((p, true));
+            }
+            TreeAction::Copy(p) => {
+                self.notify(format!("Copied {} — Paste into a folder", file_name(&p)));
+                self.tree_clip = Some((p, false));
+            }
+            TreeAction::Paste(dir) => {
+                let Some((from, cut)) = self.tree_clip.clone() else {
+                    return;
+                };
+                if cut {
+                    self.tree_clip = None;
+                    self.tree_action(TreeAction::Move(from, dir));
+                } else {
+                    match file_ops::copy_into(&from, &dir) {
+                        Ok(to) => {
+                            self.after_file_change(Some(&to));
+                            self.notify(format!("Pasted {}", to.display()));
+                        }
+                        Err(e) => self.notify(format!("Paste failed: {e}")),
+                    }
+                }
+            }
+            TreeAction::LocalHistory(p) => self.show_history(p),
             TreeAction::Reveal(p) => {
                 super::reveal_in_file_manager(&p);
             }
@@ -123,12 +173,19 @@ impl PhorgeApp {
             if dlg.kind == FileOpKind::Delete {
                 ui.label(shown(&dlg.target));
                 ui.add_space(4.0);
-                let note = if is_dir {
-                    "The folder and everything in it are deleted from disk. This cannot be undone."
+                let what = if is_dir {
+                    "The folder and everything in it go"
                 } else {
-                    "The file is deleted from disk. This cannot be undone."
+                    "The file goes"
                 };
-                ui.colored_label(ui.visuals().warn_fg_color, note);
+                ui.label(format!(
+                    "{what} to the {}, where you can restore it.",
+                    trash_name()
+                ));
+                ui.weak("Delete permanently skips it: that cannot be undone.");
+                if let Some(e) = &dlg.error {
+                    ui.colored_label(ui.visuals().error_fg_color, e);
+                }
                 if ui.input(|i| i.key_pressed(Key::Enter)) {
                     submit = true;
                 }
@@ -171,7 +228,7 @@ impl PhorgeApp {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 let (label, ok) = match dlg.kind {
-                    FileOpKind::Delete => ("Delete", true),
+                    FileOpKind::Delete => ("", true),
                     FileOpKind::Rename => (
                         "Rename",
                         file_ops::check_name(&dlg.name, false).is_ok()
@@ -179,7 +236,23 @@ impl PhorgeApp {
                     ),
                     _ => ("Create", file_ops::check_name(&dlg.name, true).is_ok()),
                 };
+                let label = if dlg.kind == FileOpKind::Delete {
+                    format!("Move to {}", trash_name())
+                } else {
+                    label.to_owned()
+                };
                 if ui.add_enabled(ok, egui::Button::new(label)).clicked() {
+                    submit = true;
+                }
+                if dlg.kind == FileOpKind::Delete
+                    && ui
+                        .button(
+                            egui::RichText::new("Delete permanently")
+                                .color(ui.visuals().error_fg_color),
+                        )
+                        .clicked()
+                {
+                    dlg.permanent = true;
                     submit = true;
                 }
                 if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
@@ -197,6 +270,7 @@ impl PhorgeApp {
     fn submit_file_op(&mut self) {
         let Some(dlg) = &self.file_op else { return };
         let (kind, target, name) = (dlg.kind, dlg.target.clone(), dlg.name.trim().to_owned());
+        let permanent = dlg.permanent;
         let result = match kind {
             FileOpKind::NewFile => file_ops::check_name(&name, true)
                 .and_then(|_| file_ops::create_file(&target, &name).map_err(|e| e.to_string())),
@@ -210,9 +284,16 @@ impl PhorgeApp {
                 file_ops::check_name(&name, false)
                     .and_then(|_| file_ops::rename(&target, &name).map_err(|e| e.to_string()))
             }
-            FileOpKind::Delete => file_ops::delete(&target)
+            FileOpKind::Delete if permanent => {
+                // Local history keeps the text of what is deleted for good.
+                self.snapshot_tree(&target, "before delete");
+                file_ops::delete(&target)
+                    .map(|_| target.clone())
+                    .map_err(|e| e.to_string())
+            }
+            FileOpKind::Delete => file_ops::to_trash(&target)
                 .map(|_| target.clone())
-                .map_err(|e| e.to_string()),
+                .map_err(|e| format!("{e}. Use Delete permanently instead.")),
         };
         let path = match result {
             Ok(p) => p,
@@ -243,7 +324,11 @@ impl PhorgeApp {
             FileOpKind::Delete => {
                 self.forget_docs(&target);
                 self.after_file_change(None);
-                self.notify(format!("Deleted {}", path.display()));
+                if permanent {
+                    self.notify(format!("Deleted {}", path.display()));
+                } else {
+                    self.notify(format!("Moved {} to the {}", path.display(), trash_name()));
+                }
             }
         }
     }
