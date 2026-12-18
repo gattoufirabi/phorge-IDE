@@ -282,6 +282,35 @@ impl Ui {
         true
     }
 
+    /// Right-clicks the project tree row labelled `label` (its context menu).
+    fn right_click(&mut self, label: &str) -> bool {
+        self.frames(2);
+        let tree_row = self
+            .widgets
+            .iter()
+            .rev()
+            .find(|(l, r)| l == label && r.min.x < 320.0 && r.width() > 0.0)
+            .map(|(_, r)| *r);
+        let Some(r) = tree_row else {
+            self.problems
+                .push(format!("no widget labelled {label:?} to right-click"));
+            return false;
+        };
+        let p = r.center();
+        self.pointer = p;
+        let btn = |pressed| Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        self.run(vec![Event::PointerMoved(p)]);
+        self.run(vec![btn(true)]);
+        self.run(vec![btn(false)]);
+        self.frames(3);
+        true
+    }
+
     fn click_at(&mut self, p: Pos2) {
         let btn = |pressed| Event::PointerButton {
             pos: p,
@@ -357,6 +386,18 @@ fn ui_screens() {
     ctx.enable_accesskit();
     let cc = eframe::CreationContext::_new_kittest(ctx.clone());
     let app = PhorgeApp::new(&cc, None);
+    // Community plugins the test installs persist in its config: remove
+    // them so each run installs them afresh.
+    let plugins = app.store.plugins_dir();
+    let stale = ["vivid-icons", "ruby-rails"]
+        .iter()
+        .filter(|k| std::fs::remove_dir_all(plugins.join(k)).is_ok())
+        .count();
+    let app = if stale > 0 {
+        PhorgeApp::new(&cc, None)
+    } else {
+        app
+    };
     let mut ui = Ui {
         app,
         ctx,
@@ -570,8 +611,11 @@ fn ui_screens() {
     ui.check(switched, "This window switches the project");
 
     // Saved and recent projects on the welcome screen.
-    ui.app
-        .toggle_saved_project(&std::fs::canonicalize(&demo).map(super::strip_unc).unwrap());
+    // Saved projects persist in the test config: save it only when needed.
+    let demo_root = std::fs::canonicalize(&demo).map(super::strip_unc).unwrap();
+    if !ui.app.is_saved_project(&demo_root) {
+        ui.app.toggle_saved_project(&demo_root);
+    }
     ui.app.run_command(&ui.ctx.clone(), "project.close");
     ui.settle(1.0);
     let listed = ui.find("Saved projects").is_some()
@@ -948,6 +992,82 @@ fn ui_screens() {
         "CREATE TABLE shows in Structure",
     );
     ui.shot("34-sql");
+
+    // ---- Project tree file operations: new, rename, duplicate, delete ----
+    ui.app.docs.clear();
+    ui.app.active = 0;
+    ui.app.settings.ui.show_bottom_panel = false;
+    ui.settle(0.3);
+    if ui.right_click("src") && ui.click("New File…") {
+        ui.frames(3);
+        ui.type_text("handlers/users.rs");
+        ui.shot("35-new-file-dialog");
+        ui.key(egui::Key::Enter);
+        ui.settle(0.3);
+    }
+    let created = rs.join("src/handlers/users.rs");
+    ui.check(
+        created.is_file(),
+        "New File creates the file and its folders",
+    );
+    ui.check(
+        ui.app
+            .active_file()
+            .is_some_and(|p| p.ends_with("src/handlers/users.rs")),
+        "the new file opens in a tab",
+    );
+    if ui.right_click("users.rs") && ui.click("Rename…") {
+        ui.frames(3);
+        // The field starts with the current name: select it all, retype.
+        let ctrl_a = |pressed| Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        ui.run(vec![ctrl_a(true), ctrl_a(false)]);
+        ui.type_text("accounts.rs");
+        ui.shot("36-rename-dialog");
+        ui.key(egui::Key::Enter);
+        ui.settle(0.3);
+    }
+    let renamed = rs.join("src/handlers/accounts.rs");
+    ui.check(
+        renamed.is_file() && !created.exists(),
+        "Rename renames the file",
+    );
+    ui.check(
+        ui.app
+            .active_file()
+            .is_some_and(|p| p.ends_with("src/handlers/accounts.rs")),
+        "the open tab follows the renamed file",
+    );
+    if ui.right_click("accounts.rs") && ui.click("Duplicate") {
+        ui.settle(0.3);
+    }
+    let copy = rs.join("src/handlers/accounts copy.rs");
+    ui.check(copy.is_file(), "Duplicate copies the file next to itself");
+    if ui.right_click("handlers") && ui.click("Delete…") {
+        ui.frames(3);
+        ui.shot("37-delete-dialog");
+        ui.click("Delete");
+        ui.settle(0.3);
+    }
+    ui.check(
+        !rs.join("src/handlers").exists(),
+        "Delete removes the folder",
+    );
+    ui.check(
+        ui.app.docs.iter().all(|d| {
+            d.doc
+                .path
+                .as_deref()
+                .is_none_or(|p| !p.starts_with(rs.join("src/handlers")))
+        }),
+        "tabs of deleted files close",
+    );
+    ui.shot("38-after-file-ops");
 
     println!("\n==== UI screens: {} problem(s) ====", ui.problems.len());
     for p in &ui.problems {

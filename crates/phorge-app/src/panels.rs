@@ -6,6 +6,17 @@ use egui::{CollapsingHeader, RichText, Ui};
 use phorge_core::{FileNode, SearchHit};
 use phorge_syntax::OutlineItem;
 
+/// What the project tree's context menu asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TreeAction {
+    NewFile(PathBuf),
+    NewFolder(PathBuf),
+    Rename(PathBuf),
+    Duplicate(PathBuf),
+    Delete(PathBuf),
+    Reveal(PathBuf),
+}
+
 /// The project tree, JetBrains style: chevrons, painted file-type icons,
 /// full-row selection. Folders on the active file's path start expanded.
 pub fn project_tree(
@@ -13,11 +24,40 @@ pub fn project_tree(
     root: &FileNode,
     active: Option<&Path>,
     open: &mut Option<PathBuf>,
+    action: &mut Option<TreeAction>,
 ) {
     ui.spacing_mut().item_spacing.y = 0.0;
-    if folder_row(ui, root, 0, true, active) {
-        tree_children(ui, root, 1, active, open);
+    if folder_row(ui, root, 0, true, active, action) {
+        tree_children(ui, root, 1, active, open, action);
     }
+}
+
+/// The right-click menu of a tree row. `dir` is where new items go.
+fn item_menu(ui: &mut Ui, path: &Path, dir: &Path, root: bool, action: &mut Option<TreeAction>) {
+    let mut pick = |ui: &mut Ui, label: &str, a: TreeAction| {
+        if ui.button(label).clicked() {
+            *action = Some(a);
+            ui.close();
+        }
+    };
+    pick(ui, "New File…", TreeAction::NewFile(dir.to_path_buf()));
+    pick(ui, "New Folder…", TreeAction::NewFolder(dir.to_path_buf()));
+    ui.separator();
+    if !root {
+        pick(ui, "Rename…", TreeAction::Rename(path.to_path_buf()));
+        pick(ui, "Duplicate", TreeAction::Duplicate(path.to_path_buf()));
+        pick(ui, "Delete…", TreeAction::Delete(path.to_path_buf()));
+        ui.separator();
+    }
+    if ui.button("Copy path").clicked() {
+        ui.ctx().copy_text(path.display().to_string());
+        ui.close();
+    }
+    pick(
+        ui,
+        "Reveal in file manager",
+        TreeAction::Reveal(path.to_path_buf()),
+    );
 }
 
 fn tree_children(
@@ -26,11 +66,12 @@ fn tree_children(
     depth: usize,
     active: Option<&Path>,
     open: &mut Option<PathBuf>,
+    action: &mut Option<TreeAction>,
 ) {
     for child in &node.children {
         if child.is_dir {
-            if folder_row(ui, child, depth, false, active) {
-                tree_children(ui, child, depth + 1, active, open);
+            if folder_row(ui, child, depth, false, active, action) {
+                tree_children(ui, child, depth + 1, active, open, action);
             }
         } else {
             let selected = active == Some(child.path.as_path());
@@ -45,14 +86,30 @@ fn tree_children(
             if resp.clicked() {
                 *open = Some(child.path.clone());
             }
-            resp.context_menu(|ui| {
-                if ui.button("Copy path").clicked() {
-                    ui.ctx().copy_text(child.path.display().to_string());
-                    ui.close();
-                }
-            });
+            resp.context_menu(|ui| item_menu(ui, &child.path, &node.path, false, action));
         }
     }
+}
+
+/// Expands every folder from `root` down to `path` (and `path` itself when
+/// it is a folder), so a new or renamed item shows in the tree.
+pub fn reveal_in_tree(ctx: &egui::Context, root: &Path, path: &Path) {
+    let Ok(rel) = path.strip_prefix(root) else {
+        return;
+    };
+    let mut dir = root.to_path_buf();
+    ctx.data_mut(|d| {
+        for c in rel.components() {
+            dir.push(c);
+            if dir.is_dir() {
+                d.insert_temp(tree_id(&dir), true);
+            }
+        }
+    });
+}
+
+fn tree_id(path: &Path) -> egui::Id {
+    egui::Id::new(("project-tree", path))
 }
 
 /// A folder row; returns whether it is expanded (a click toggles it).
@@ -62,8 +119,9 @@ fn folder_row(
     depth: usize,
     root: bool,
     active: Option<&Path>,
+    action: &mut Option<TreeAction>,
 ) -> bool {
-    let id = egui::Id::new(("project-tree", &node.path));
+    let id = tree_id(&node.path);
     let default = root || active.is_some_and(|a| a.starts_with(&node.path));
     let expanded = ui.data_mut(|d| *d.get_temp_mut_or(id, default));
     let resp = tree_row(
@@ -83,12 +141,7 @@ fn folder_row(
     if resp.clicked() {
         ui.data_mut(|d| d.insert_temp(id, !expanded));
     }
-    resp.context_menu(|ui| {
-        if ui.button("Copy path").clicked() {
-            ui.ctx().copy_text(node.path.display().to_string());
-            ui.close();
-        }
-    });
+    resp.context_menu(|ui| item_menu(ui, &node.path, &node.path, root, action));
     expanded
 }
 
@@ -111,6 +164,9 @@ fn tree_row(
     let indent = 4.0 + depth as f32 * 16.0;
     let width = ui.available_width().max(indent + 40.0 + text_w + 8.0);
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, name)
+    });
     if ui.is_rect_visible(rect) {
         let v = ui.visuals();
         let p = ui.painter();

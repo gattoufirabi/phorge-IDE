@@ -30,6 +30,7 @@ macro_rules! active_lsp {
 
 mod api_export_ui;
 mod file_dialog;
+mod file_ops_ui;
 use file_dialog::FileDialog;
 mod chrome;
 mod community_ui;
@@ -183,6 +184,10 @@ pub struct PhorgeApp {
     /// (document, version, query+options) the current find hits belong to.
     find_cache: Option<FindCache>,
     rename: Option<refactor::RenameDialog>,
+    /// New File / New Folder / Rename / Delete from the project tree.
+    file_op: Option<file_ops_ui::FileOpDialog>,
+    /// A path the project tree should expand to on its next frame.
+    tree_reveal: Option<PathBuf>,
     pending_rename: Option<refactor::PendingRename>,
     replace_plan: Option<refactor::ReplacePlan>,
     references: References,
@@ -298,6 +303,8 @@ impl PhorgeApp {
             find_bar: FindBar::default(),
             find_cache: None,
             rename: None,
+            file_op: None,
+            tree_reveal: None,
             pending_rename: None,
             replace_plan: None,
             references: References::default(),
@@ -1898,6 +1905,28 @@ impl PhorgeApp {
                 self.docs.push(OpenDoc::new(Document::new_untitled()));
                 self.active = self.docs.len() - 1;
             }
+            "file.new_in_project" | "file.new_folder" => {
+                let kind = if id == "file.new_folder" {
+                    file_ops_ui::FileOpKind::NewFolder
+                } else {
+                    file_ops_ui::FileOpKind::NewFile
+                };
+                match self.new_item_dir() {
+                    Some(dir) => self.start_file_op(kind, dir),
+                    None => self.notify("Open a project folder first".into()),
+                }
+            }
+            "file.rename" | "file.delete" => {
+                let kind = if id == "file.delete" {
+                    file_ops_ui::FileOpKind::Delete
+                } else {
+                    file_ops_ui::FileOpKind::Rename
+                };
+                match self.active_file() {
+                    Some(p) => self.start_file_op(kind, p),
+                    None => self.notify("The active tab has no file on disk".into()),
+                }
+            }
             "file.open" => {
                 let mut dlg = FileDialog::new()
                     .add_filter("PHP", &["php", "phtml", "inc"])
@@ -2375,6 +2404,8 @@ impl PhorgeApp {
         use MenuEntry::{Item, Sep, Sub};
         let file = [
             Item("file.new"),
+            Item("file.new_in_project"),
+            Item("file.new_folder"),
             Item("file.open"),
             Item("project.open"),
             Item("project.toggle_saved"),
@@ -2382,6 +2413,9 @@ impl PhorgeApp {
             Item("file.save"),
             Item("file.save_as"),
             Item("file.save_all"),
+            Sep,
+            Item("file.rename"),
+            Item("file.delete"),
             Sep,
             Item("file.close"),
             Item("project.close"),
@@ -2811,6 +2845,7 @@ impl PhorgeApp {
     fn side_panels(&mut self, ctx: &Context) {
         let ui_s = self.settings.ui.clone();
         let mut open: Option<PathBuf> = None;
+        let mut tree_action: Option<panels::TreeAction> = None;
         let mut goto_byte: Option<usize> = None;
         let active_path = self.docs.get(self.active).and_then(|d| d.doc.path.clone());
 
@@ -2836,11 +2871,15 @@ impl PhorgeApp {
                         .auto_shrink([false, false])
                         .show(ui, |ui| match &self.project {
                             Some(p) => {
+                                if let Some(r) = self.tree_reveal.take() {
+                                    panels::reveal_in_tree(ui.ctx(), &p.root, &r);
+                                }
                                 panels::project_tree(
                                     ui,
                                     &p.tree.root,
                                     active_path.as_deref(),
                                     &mut open,
+                                    &mut tree_action,
                                 );
                             }
                             None => {
@@ -2885,6 +2924,9 @@ impl PhorgeApp {
                 });
         }
 
+        if let Some(a) = tree_action {
+            self.tree_action(a);
+        }
         if let Some(p) = open {
             if p.is_dir() {
                 self.request_open_project(p);
@@ -3597,6 +3639,7 @@ impl eframe::App for PhorgeApp {
         self.community_review(ctx);
         self.installer_window(ctx);
         self.rename_dialog(ctx);
+        self.file_op_dialog(ctx);
         self.replace_files_dialog(ctx);
         self.close_window_on_escape(ctx);
         self.sync_lsp();
@@ -3744,6 +3787,23 @@ fn draw_menu(
                 ui.menu_button(title, |ui| draw_menu(ui, sub, keymap, chosen));
             }
         }
+    }
+}
+
+/// Opens the file manager with `path` selected (Windows), or its folder.
+fn reveal_in_file_manager(path: &Path) {
+    #[cfg(windows)]
+    if path.exists() {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("explorer")
+            .raw_arg(format!("/select,\"{}\"", path.display()))
+            .spawn();
+        return;
+    }
+    if path.is_dir() {
+        open_in_file_manager(path);
+    } else if let Some(dir) = path.parent() {
+        open_in_file_manager(dir);
     }
 }
 

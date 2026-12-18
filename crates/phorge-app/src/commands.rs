@@ -14,6 +14,10 @@ macro_rules! commands {
 
 commands! {
     "file.new" => "File: New File",
+    "file.new_in_project" => "File: New File in Project…",
+    "file.new_folder" => "File: New Folder in Project…",
+    "file.rename" => "File: Rename File…",
+    "file.delete" => "File: Delete File…",
     "file.open" => "File: Open File…",
     "file.save" => "File: Save",
     "file.save_as" => "File: Save As…",

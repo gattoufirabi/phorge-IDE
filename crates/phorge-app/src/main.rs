@@ -13,6 +13,7 @@ mod deploy;
 mod diff;
 mod docker;
 mod editor;
+mod file_ops;
 mod find_bar;
 mod framework;
 mod git;
