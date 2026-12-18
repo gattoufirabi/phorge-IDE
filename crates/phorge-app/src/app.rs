@@ -171,6 +171,8 @@ pub struct PhorgeApp {
     md_view: MdView,
     /// The editor's share of the width in the Markdown split view.
     md_ratio: f32,
+    /// A newer Phorge release, shown in the status bar.
+    update: Option<crate::updates::Release>,
     allow_close: bool,
     status: Option<(String, f64)>,
 
@@ -286,6 +288,7 @@ impl PhorgeApp {
             confirm_close: None,
             md_view: MdView::Split,
             md_ratio: 0.5,
+            update: None,
             allow_close: false,
             status: None,
             find_bar: FindBar::default(),
@@ -375,7 +378,43 @@ impl PhorgeApp {
             None => {}
         }
         app.detect_toolchains();
+        // Never from the tests: they must not depend on the network.
+        if app.settings.ui.check_updates && !cfg!(test) {
+            app.check_updates(false);
+        }
         app
+    }
+
+    /// Asks GitHub for the latest release, in the background.
+    fn check_updates(&mut self, manual: bool) {
+        let tx = self.tasks_tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(TaskEvent::Update {
+                manual,
+                result: crate::updates::latest(),
+            });
+        });
+        if manual {
+            self.notify("Checking for updates…".into());
+        }
+    }
+
+    fn on_update(&mut self, manual: bool, result: Result<crate::updates::Release, String>) {
+        match result {
+            Ok(r) if crate::updates::is_newer(&r.version, env!("CARGO_PKG_VERSION")) => {
+                self.notify(format!(
+                    "Phorge {} is available: click ⬆ in the status bar to download it",
+                    r.version
+                ));
+                self.update = Some(r);
+            }
+            Ok(_) if manual => self.notify(format!(
+                "Phorge {} is the latest version",
+                env!("CARGO_PKG_VERSION")
+            )),
+            Err(e) if manual => self.notify(format!("Update check failed: {e}")),
+            _ => {}
+        }
     }
 
     // ----- configuration -------------------------------------------------
@@ -1600,10 +1639,10 @@ impl PhorgeApp {
             }
         }
         if let Some(t) = &mut self.terminal {
-            if !t.has_exited() {
-                if let Some((line, _)) = self.pending_terminal.take() {
-                    t.run_line(&line);
-                }
+            if !t.has_exited()
+                && let Some((line, _)) = self.pending_terminal.take()
+            {
+                t.run_line(&line);
             }
             let (fg, bg) = (
                 theme::c32(self.theme.ui.text),
@@ -1994,6 +2033,7 @@ impl PhorgeApp {
             "view.tests" => self.show_tab(BottomTab::Tests),
             "view.composer" => self.show_tab(BottomTab::Composer),
             "view.framework" => self.show_tab(BottomTab::Framework),
+            "help.check_updates" => self.check_updates(true),
             "markdown.preview" => {
                 self.md_view = match self.md_view {
                     MdView::Editor => MdView::Split,
@@ -2081,10 +2121,10 @@ impl PhorgeApp {
                 }
             }
             "git.blame" => {
-                if let Some(p) = self.docs.get(self.active).and_then(|d| d.doc.path.clone()) {
-                    if self.git.blame.remove(&p).is_none() {
-                        self.git_action(GitAction::Blame(p));
-                    }
+                if let Some(p) = self.docs.get(self.active).and_then(|d| d.doc.path.clone())
+                    && self.git.blame.remove(&p).is_none()
+                {
+                    self.git_action(GitAction::Blame(p));
                 }
             }
             "git.commit" => {
@@ -2178,6 +2218,7 @@ impl PhorgeApp {
                 TaskEvent::Installer(ev) => self.on_installer(ev),
                 TaskEvent::Docker(ev) => self.on_docker(ev),
                 TaskEvent::Deploy(ev) => self.on_deploy(ev),
+                TaskEvent::Update { manual, result } => self.on_update(manual, result),
                 TaskEvent::Toolchains { found, current } => {
                     self.on_toolchains(found, current);
                     // The PHP server may have started before the version was known.
@@ -2732,6 +2773,19 @@ impl PhorgeApp {
                             }
                         }
                         ui.label(RichText::new("UTF-8").small());
+                        if let Some(u) = &self.update {
+                            let label = RichText::new(format!("⬆ Phorge {}", u.version))
+                                .small()
+                                .color(theme::c32(self.theme.ui.accent));
+                            let target = u.download.clone().unwrap_or_else(|| u.page.clone());
+                            if ui
+                                .add(egui::Button::new(label).frame(false))
+                                .on_hover_text(format!("Download the new version\n{target}"))
+                                .clicked()
+                            {
+                                ui.ctx().open_url(egui::OpenUrl::new_tab(target));
+                            }
+                        }
                     }
                 });
             });
@@ -3330,10 +3384,9 @@ fn use_symbol_fallback(ctx: &Context) {
     if let (Some(mono), Some(prop)) = (
         mono,
         fonts.families.get_mut(&egui::FontFamily::Proportional),
-    ) {
-        if !prop.contains(&mono) {
-            prop.push(mono);
-        }
+    ) && !prop.contains(&mono)
+    {
+        prop.push(mono);
     }
     ctx.set_fonts(fonts);
 }

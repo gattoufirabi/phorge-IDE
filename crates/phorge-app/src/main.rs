@@ -31,6 +31,7 @@ mod terminal;
 mod testing;
 mod theme;
 mod toolchains;
+mod updates;
 mod wasm;
 
 fn main() -> eframe::Result {

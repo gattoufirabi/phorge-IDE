@@ -9,6 +9,11 @@ use crossbeam_channel::Sender;
 use phorge_core::{SearchHit, SearchOptions, search_in_files};
 
 pub enum TaskEvent {
+    /// The latest Phorge release; `manual` when asked from the palette.
+    Update {
+        manual: bool,
+        result: Result<crate::updates::Release, String>,
+    },
     /// Package managers, versions and drivers for "Languages & Drivers".
     Installer(crate::app::InstallerEvent),
     /// Docker engine state, or the result of a container/image action.

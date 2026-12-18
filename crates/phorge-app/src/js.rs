@@ -302,10 +302,10 @@ pub fn resolve_import(root: &Path, from: &Path, spec: &str) -> Option<PathBuf> {
         return with_extensions(&from.parent()?.join(spec));
     }
     for (prefix, targets) in aliases(root) {
-        if let Some(rest) = spec.strip_prefix(&prefix) {
-            if let Some(p) = targets.iter().find_map(|t| with_extensions(&t.join(rest))) {
-                return Some(p);
-            }
+        if let Some(rest) = spec.strip_prefix(&prefix)
+            && let Some(p) = targets.iter().find_map(|t| with_extensions(&t.join(rest)))
+        {
+            return Some(p);
         }
     }
     None

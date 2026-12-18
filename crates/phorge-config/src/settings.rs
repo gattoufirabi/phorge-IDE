@@ -129,6 +129,8 @@ pub struct UiSettings {
     pub icon_pack: String,
     /// The main menus behind a ☰ button instead of a menu bar on top.
     pub compact_menu: bool,
+    /// Ask GitHub for a newer Phorge release at startup.
+    pub check_updates: bool,
 }
 
 impl Default for UiSettings {
@@ -153,6 +155,7 @@ impl Default for UiSettings {
             open_project_in: "ask".into(),
             icon_pack: String::new(),
             compact_menu: false,
+            check_updates: true,
         }
     }
 }

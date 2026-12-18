@@ -45,7 +45,7 @@ impl Canvas {
             if clip.width() <= 0.0 || clip.height() <= 0.0 {
                 continue;
             }
-            for tri in mesh.indices.chunks_exact(3) {
+            for tri in mesh.indices.as_chunks::<3>().0 {
                 let [a, b, c] = [tri[0], tri[1], tri[2]].map(|i| &mesh.vertices[i as usize]);
                 let area = (b.pos.x - a.pos.x) * (c.pos.y - a.pos.y)
                     - (b.pos.y - a.pos.y) * (c.pos.x - a.pos.x);

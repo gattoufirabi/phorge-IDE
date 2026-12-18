@@ -507,10 +507,9 @@ impl PhorgeApp {
                             ui.label("✔ installed");
                         } else if let Some(cmd) =
                             installers::package_install(tool, p, &root, &python, &shell)
+                            && ui.small_button("Install").on_hover_text(&cmd).clicked()
                         {
-                            if ui.small_button("Install").on_hover_text(&cmd).clicked() {
-                                *act = Some(Act::Run(cmd, root.clone()));
-                            }
+                            *act = Some(Act::Run(cmd, root.clone()));
                         }
                         ui.end_row();
                     }

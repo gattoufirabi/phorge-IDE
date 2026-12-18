@@ -499,10 +499,10 @@ pub fn bundled_extensions(exe: &str) -> Vec<String> {
         return Vec::new();
     };
     let mut dir = PathBuf::from(dir.trim());
-    if dir.is_relative() {
-        if let Some(bin) = php_binary(exe) {
-            dir = Path::new(&bin).parent().unwrap_or(Path::new("")).join(dir);
-        }
+    if dir.is_relative()
+        && let Some(bin) = php_binary(exe)
+    {
+        dir = Path::new(&bin).parent().unwrap_or(Path::new("")).join(dir);
     }
     let mut v: Vec<String> = std::fs::read_dir(&dir)
         .into_iter()

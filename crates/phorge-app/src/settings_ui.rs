@@ -72,6 +72,7 @@ pub fn show(
                     ui.checkbox(&mut s.ui.classic_layout, "Classic layout (full menu bar, panel tabs)");
                     ui.add_enabled_ui(!s.ui.classic_layout, |ui| {
                         ui.checkbox(&mut s.ui.compact_menu, "Compact main menu (☰ button instead of the menu bar)");
+                        ui.checkbox(&mut s.ui.check_updates, "Check for Phorge updates at startup");
                     });
                     ui.checkbox(&mut s.ui.show_status_bar, "Status bar");
                     ui.checkbox(&mut s.ui.show_bottom_panel, "Bottom panel");
