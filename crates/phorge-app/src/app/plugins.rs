@@ -388,9 +388,16 @@ mod tests {
         assert!(ok, "{err}");
         assert_eq!(out.trim(), "hello");
 
-        let (ok, _, out, _) = capture(shell("sort"), Some("b\nc\na\n".into()));
-        assert!(ok);
-        assert_eq!(out.replace("\r\n", "\n"), "a\nb\nc\n");
+        // stdin reaches the command. (Windows `sort` depends on the console
+        // code page, which differs on CI runners: findstr echoes lines as is.)
+        let (cmd, want) = if cfg!(windows) {
+            ("findstr \"^\"", "b\nc\na\n")
+        } else {
+            ("sort", "a\nb\nc\n")
+        };
+        let (ok, _, out, err) = capture(shell(cmd), Some("b\nc\na\n".into()));
+        assert!(ok, "{err}");
+        assert_eq!(out.replace("\r\n", "\n"), want);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
