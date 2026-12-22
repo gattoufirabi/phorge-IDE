@@ -736,6 +736,20 @@ impl Ctx<'_> {
     }
 }
 
+/// Like [`show`], in the flow of the page: no scroll area or margin.
+pub fn show_inline(ui: &mut Ui, text: &str, theme: &Theme, base: Option<&Path>) -> Option<Clicked> {
+    let blocks = parse(text);
+    let mut cx = Ctx {
+        theme,
+        base,
+        clicked: None,
+        next_id: 0,
+        size: 13.0,
+    };
+    cx.blocks(ui, &blocks);
+    cx.clicked
+}
+
 /// Draws `text` as rendered Markdown; links to project files are returned.
 pub fn show(
     ui: &mut Ui,

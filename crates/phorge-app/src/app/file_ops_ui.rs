@@ -334,7 +334,7 @@ impl PhorgeApp {
     }
 
     /// Rescans the tree and refreshes Git after the disk changed.
-    fn after_file_change(&mut self, reveal: Option<&Path>) {
+    pub(super) fn after_file_change(&mut self, reveal: Option<&Path>) {
         self.tree_reveal = reveal.map(Path::to_path_buf);
         self.refresh_project();
         if self.git.loaded {

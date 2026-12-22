@@ -166,6 +166,7 @@ pub fn default_keymap() -> &'static [(&'static str, &'static str)] {
         ("view.project_panel", "Alt+1"),
         ("view.structure_panel", "Alt+7"),
         ("view.bottom_panel", "Alt+4"),
+        ("view.ai", "Alt+2"),
         ("view.zoom_in", "Ctrl+Plus"),
         ("view.zoom_out", "Ctrl+Minus"),
         ("view.next_tab", "Alt+ArrowRight"),

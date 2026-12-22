@@ -77,6 +77,11 @@ impl ConfigStore {
         self.data_dir.join("history")
     }
 
+    /// Files that link AI assistants to the running IDE.
+    pub fn ai_dir(&self) -> PathBuf {
+        self.data_dir.join("ai")
+    }
+
     pub fn plugins_dir(&self) -> PathBuf {
         self.config_dir.join("plugins")
     }

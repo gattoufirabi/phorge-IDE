@@ -161,6 +161,21 @@ struct Ui {
 }
 
 impl Ui {
+    fn new(app: PhorgeApp, ctx: Context, shots: PathBuf) -> Self {
+        Self {
+            app,
+            ctx,
+            frame: eframe::Frame::_new_kittest(),
+            time: 0.0,
+            textures: HashMap::new(),
+            last: Vec::new(),
+            widgets: Vec::new(),
+            shots,
+            problems: Vec::new(),
+            pointer: Pos2::ZERO,
+        }
+    }
+
     fn run(&mut self, events: Vec<Event>) {
         self.time += 1.0 / 30.0;
         let input = RawInput {
@@ -427,18 +442,7 @@ fn ui_screens() {
     } else {
         app
     };
-    let mut ui = Ui {
-        app,
-        ctx,
-        frame: eframe::Frame::_new_kittest(),
-        time: 0.0,
-        textures: HashMap::new(),
-        last: Vec::new(),
-        widgets: Vec::new(),
-        shots,
-        problems: Vec::new(),
-        pointer: Pos2::ZERO,
-    };
+    let mut ui = Ui::new(app, ctx, shots);
     ui.frames(5);
     ui.shot("01-welcome");
 
@@ -1193,4 +1197,266 @@ fn ui_screens() {
     for p in &ui.problems {
         println!("- {p}");
     }
+}
+
+/// Answers like the OpenAI Responses API: one list of output items per
+/// request. Returns its address and the requests received.
+fn fake_openai(
+    replies: Vec<Vec<serde_json::Value>>,
+) -> (String, std::sync::mpsc::Receiver<serde_json::Value>) {
+    use serde_json::json;
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for items in replies {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut data = Vec::new();
+            loop {
+                let mut buf = [0u8; 8192];
+                let n = s.read(&mut buf).unwrap();
+                data.extend_from_slice(&buf[..n]);
+                let Some(end) = data.windows(4).position(|w| w == b"\r\n\r\n") else {
+                    continue;
+                };
+                let head = String::from_utf8_lossy(&data[..end]).to_lowercase();
+                let len = head
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length: "))
+                    .and_then(|l| l.parse::<usize>().ok())
+                    .unwrap();
+                if data.len() >= end + 4 + len {
+                    let _ = tx.send(serde_json::from_slice(&data[end + 4..]).unwrap());
+                    break;
+                }
+            }
+            let mut body = String::new();
+            for i in items {
+                if let Some(t) = i["content"][0]["text"].as_str() {
+                    let e = json!({"type": "response.output_text.delta", "delta": t});
+                    body.push_str(&format!("data: {e}\n\n"));
+                }
+                let e = json!({"type": "response.output_item.done", "item": i});
+                body.push_str(&format!("data: {e}\n\n"));
+            }
+            let e = json!({"type": "response.completed", "response": {"status": "completed"}});
+            body.push_str(&format!("data: {e}\n\n"));
+            let len = body.len();
+            let _ = write!(
+                s,
+                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {len}\r\nconnection: close\r\n\r\n{body}"
+            );
+        }
+    });
+    (url, rx)
+}
+
+/// The AI panel, with a local server in the place of OpenAI. Run it with a
+/// PHORGE_CONFIG_DIR of its own: `cargo test -p phorge ai_panel -- --ignored`.
+#[test]
+#[ignore = "renders the UI; run with PHORGE_CONFIG_DIR set"]
+fn ai_panel_chat() {
+    use phorge_config::Assistant;
+    use serde_json::json;
+    let cfg = PathBuf::from(std::env::var_os("PHORGE_CONFIG_DIR").expect("set PHORGE_CONFIG_DIR"));
+    let shots = cfg.join("shots");
+    std::fs::create_dir_all(&shots).unwrap();
+    let work = cfg.join("ai-project");
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(work.join("a.php"), "<?php\r\necho 1;\r\necho 2;\r\n").unwrap();
+    std::fs::write(work.join(".env"), "SECRET=hunter2\n").unwrap();
+
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+    let mut ui = Ui::new(PhorgeApp::new(&cc, None), ctx, shots);
+    ui.app.settings.ai = Default::default();
+    ui.app.settings.ui.show_ai_panel = false;
+    ui.app.open_project(work.clone());
+    ui.app.open_file(&work.join("a.php"));
+    ui.settle(1.0);
+
+    let call = |id: &str, name: &str, args: serde_json::Value| {
+        vec![
+            json!({"type": "function_call", "id": id, "call_id": id, "name": name,
+            "arguments": args.to_string()}),
+        ]
+    };
+    let say = |t: &str| {
+        vec![json!({"type": "message", "role": "assistant",
+            "content": [{"type": "output_text", "text": t}]})]
+    };
+    let (url, asked) = fake_openai(vec![
+        call("c1", "read_file", json!({"path": "a.php"})),
+        call(
+            "c2",
+            "edit_file",
+            json!({"path": "a.php", "old_text": "echo 1;", "new_text": "echo 10;\necho 11;"}),
+        ),
+        call(
+            "c3",
+            "run_command",
+            json!({"command": "echo done > made.txt"}),
+        ),
+        call("c4", "read_file", json!({"path": ".env"})),
+        call("c5", "search", json!({"query": "hunter2"})),
+        say("I changed `a.php`:\n\n- it now prints **10** and 11\n\n```php\necho 10;\n```\n"),
+        call("c6", "run_command", json!({"command": "echo again"})),
+        call("c7", "run_command", json!({"command": "echo x > made.txt"})),
+        say("Nothing was done."),
+    ]);
+    let results = |r: &serde_json::Value| -> String {
+        r["input"].as_array().unwrap().last().unwrap()["output"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    };
+
+    // The account mode, then the settings.
+    let c = ui.ctx.clone();
+    ui.app.run_command(&c, "view.ai");
+    ui.settle(1.0);
+    ui.shot("ai-1-account");
+    let there = ui.find("Start Claude Code").is_some() || ui.find("Check again").is_some();
+    ui.check(there, "the account page offers to start or install the CLI");
+    ui.app.settings.ai.openai_base_url = url;
+    ui.app.settings.ai.assistant = Assistant::ClaudeApi;
+    ui.settle(1.0);
+    ui.shot("ai-2-claude-api");
+    ui.app.settings.ai.assistant = Assistant::OpenaiApi;
+    ui.app.run_command(&c, "settings.ai");
+    ui.settle(1.0);
+    ui.click("Add a server");
+    ui.shot("ai-3-settings");
+    ui.click("Remove");
+    ui.key(egui::Key::Escape);
+    let open = ui.app.ai.settings_open;
+    ui.check(!open, "Escape closes the AI settings");
+
+    // A turn with an edit to allow, a command to refuse and a secret.
+    ui.click_at(Pos2::new(1060.0, 722.0));
+    ui.type_text("Print 10 and 11");
+    ui.shot("ai-4-message");
+    ui.key(egui::Key::Enter);
+    ui.settle(1.5);
+    let first = asked
+        .recv_timeout(Duration::from_secs(5))
+        .expect("a request");
+    let sent = first["input"][0]["content"].as_str().unwrap().to_owned();
+    ui.check(
+        sent.starts_with("Print 10 and 11") && sent.contains("looking at a.php"),
+        "the message carries the file the user is in",
+    );
+    let second = asked
+        .recv_timeout(Duration::from_secs(5))
+        .expect("a request");
+    ui.check(
+        results(&second).contains("2\techo 1;"),
+        "read_file ran by itself",
+    );
+    ui.shot("ai-5-approve-edit");
+    let text = || std::fs::read_to_string(work.join("a.php")).unwrap();
+    ui.check(
+        text().contains("echo 1;"),
+        "nothing is changed before Allow",
+    );
+    ui.click("Allow");
+    ui.settle(1.0);
+    ui.check(
+        text() == "<?php\r\necho 10;\r\necho 11;\r\necho 2;\r\n",
+        "the edit is saved with the file's line endings",
+    );
+    asked
+        .recv_timeout(Duration::from_secs(5))
+        .expect("a request");
+    ui.shot("ai-6-approve-command");
+    ui.click("Deny");
+    ui.settle(1.0);
+    let after = asked
+        .recv_timeout(Duration::from_secs(5))
+        .expect("a request");
+    ui.check(
+        results(&after).contains("refused"),
+        "the refusal is reported",
+    );
+    ui.check(
+        !work.join("made.txt").exists(),
+        "a refused command does not run",
+    );
+    ui.shot("ai-7-secret");
+    ui.click("Deny");
+    ui.settle(1.5);
+    for _ in 0..2 {
+        let r = asked
+            .recv_timeout(Duration::from_secs(5))
+            .expect("a request");
+        ui.check(
+            !r.to_string().contains("SECRET="),
+            "the secret is never sent",
+        );
+    }
+    ui.shot("ai-8-answer");
+    let idle = ui.app.ai.is_idle();
+    ui.check(idle, "the turn is over");
+
+    // Stopping while a command waits for approval, then a new chat.
+    ui.click_at(Pos2::new(1060.0, 722.0));
+    ui.type_text("Again");
+    ui.key(egui::Key::Enter);
+    ui.settle(1.0);
+    ui.click("Stop");
+    ui.settle(0.5);
+    ui.shot("ai-9-stopped");
+    let idle = ui.app.ai.is_idle();
+    ui.check(idle, "Stop ends the turn");
+    ui.check(
+        ui.find("Allow").is_none(),
+        "nothing can be allowed after Stop",
+    );
+    ui.click("➕");
+    ui.check(ui.find("Print 10").is_none(), "a new chat is empty");
+
+    // A call made for one project does nothing once another is open.
+    ui.click_at(Pos2::new(1060.0, 722.0));
+    ui.type_text("Once more");
+    ui.key(egui::Key::Enter);
+    ui.settle(1.0);
+    let other = cfg.join("ai-other");
+    std::fs::create_dir_all(&other).unwrap();
+    ui.app.open_project(other.clone());
+    ui.settle(0.5);
+    ui.click("Allow");
+    ui.settle(1.0);
+    let made = other.join("made.txt").exists() || work.join("made.txt").exists();
+    ui.check(
+        !made,
+        "a command approved after switching projects does not run",
+    );
+    ui.app.open_project(work.clone());
+
+    // An assistant in the terminal: a stand-in that prints its arguments.
+    #[cfg(windows)]
+    {
+        let fake = work.join("fake cli.cmd");
+        std::fs::write(&fake, "@echo off\r\necho ARGS %*\r\n").unwrap();
+        ui.app.settings.ai.assistant = Assistant::Codex;
+        ui.app.settings.ai.codex_command = fake.display().to_string();
+        ui.settle(0.5);
+        ui.click("Start Codex");
+        ui.settle(4.0);
+        ui.shot("ai-10-terminal");
+        let dir = ui.app.store.ai_dir();
+        let link = dir.join(format!("ide-{}.json", std::process::id()));
+        ui.check(link.is_file(), "the link file exists while Phorge runs");
+        drop(std::mem::take(&mut ui.app.ai));
+        ui.check(!link.exists(), "the link file is removed at the end");
+    }
+
+    println!("\n==== AI panel: {} problem(s) ====", ui.problems.len());
+    for p in &ui.problems {
+        println!("- {p}");
+    }
+    assert!(ui.problems.is_empty());
 }

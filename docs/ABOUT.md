@@ -44,6 +44,8 @@ The experiment looked at more than the size of the code that was written:
   rust-analyzer…): Phorge does not parse every language semantically itself.
 - Several integrations need the matching tools installed (Docker, Composer, PHPUnit, Xdebug, cargo-watch, Air…).
 - Plugin route detection uses regular expressions, so unusual code styles can be missed.
+- The AI chats were tested against local stand-ins of the Claude and OpenAI APIs, not the paid services, and the Codex
+  link was never tried with Codex itself.
 - It is mainly used and tested on Windows; Linux builds exist (`.deb`, AppImage) and macOS should build but is
   untested.
 

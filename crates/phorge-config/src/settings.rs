@@ -23,6 +23,8 @@ pub struct Settings {
     /// Servers to upload the project to over SSH.
     pub deploy: DeploySettings,
     pub plugins: PluginSettings,
+    /// The AI assistant: accounts, models and MCP servers.
+    pub ai: AiSettings,
     /// Overrides of the default key bindings: command id -> shortcut,
     /// e.g. `"palette.open" = "Ctrl+Shift+A"`. An empty string unbinds.
     pub keymap: BTreeMap<String, String>,
@@ -45,6 +47,7 @@ impl Default for Settings {
             interpreter: InterpreterSettings::default(),
             deploy: DeploySettings::default(),
             plugins: PluginSettings::default(),
+            ai: AiSettings::default(),
             keymap: BTreeMap::new(),
         }
     }
@@ -108,6 +111,8 @@ pub struct UiSettings {
     pub show_structure_panel: bool,
     pub structure_panel_side: PanelSide,
     pub structure_panel_width: f32,
+    pub show_ai_panel: bool,
+    pub ai_panel_width: f32,
     pub show_bottom_panel: bool,
     /// Old fixed height in points; kept so existing settings files load.
     pub bottom_panel_height: f32,
@@ -142,6 +147,8 @@ impl Default for UiSettings {
             project_panel_side: PanelSide::Left,
             project_panel_width: 260.0,
             show_structure_panel: true,
+            show_ai_panel: false,
+            ai_panel_width: 440.0,
             structure_panel_side: PanelSide::Right,
             structure_panel_width: 220.0,
             show_bottom_panel: true,
@@ -446,6 +453,81 @@ pub struct PluginSettings {
     pub disabled: Vec<String>,
     /// Community plugin indexes: URLs or local paths of `index.toml` files.
     pub indexes: Vec<String>,
+}
+
+/// API keys are not here: they are in the system's credential store.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AiSettings {
+    pub assistant: Assistant,
+    /// Claude Code and Codex, the CLIs that use a Claude or ChatGPT account.
+    pub claude_code_command: String,
+    pub codex_command: String,
+    pub claude_model: String,
+    /// Reasoning effort of the Claude model; empty: its default.
+    pub claude_effort: String,
+    pub openai_model: String,
+    pub openai_effort: String,
+    /// Another server speaking the OpenAI Responses API, such as Ollama's
+    /// `http://localhost:11434/v1`; empty: OpenAI.
+    pub openai_base_url: String,
+    /// MCP servers whose tools the API chats can use.
+    pub mcp_servers: Vec<McpServerSettings>,
+}
+
+impl Default for AiSettings {
+    fn default() -> Self {
+        Self {
+            assistant: Assistant::default(),
+            claude_code_command: "claude".into(),
+            codex_command: "codex".into(),
+            claude_model: "claude-opus-5-6".into(),
+            claude_effort: "medium".into(),
+            openai_model: "gpt-6.3-astra".into(),
+            openai_effort: String::new(),
+            openai_base_url: String::new(),
+            mcp_servers: Vec::new(),
+        }
+    }
+}
+
+/// What the AI panel runs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Assistant {
+    #[default]
+    ClaudeCode,
+    Codex,
+    ClaudeApi,
+    OpenaiApi,
+}
+
+/// A local MCP server (`command`) or a remote one (`url`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct McpServerSettings {
+    pub name: String,
+    pub enabled: bool,
+    pub command: String,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    pub url: String,
+    /// Environment variable holding the token of a remote server.
+    pub token_env: String,
+}
+
+impl Default for McpServerSettings {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            enabled: true,
+            command: String::new(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            url: String::new(),
+            token_env: String::new(),
+        }
+    }
 }
 
 /// A language server for files other than PHP (JavaScript, TypeScript, CSS…).

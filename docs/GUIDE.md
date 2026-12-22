@@ -57,9 +57,10 @@ The tool-window icons on the left edge open the bottom panels. The most useful s
 | Toggle comment / duplicate line | Ctrl+/ / Ctrl+D |
 | Terminal / Git / Tests / Debug | Alt+F12 / Alt+9 / Alt+8 / Alt+5 |
 | Framework / Database | Alt+6 / Alt+3 |
+| AI assistant | Alt+2 |
 | Settings | Ctrl+, |
 
-Every shortcut can be changed (see [Customizing](#6-customize)). If you don't know a shortcut, search for the action
+Every shortcut can be changed (see [Customizing](#7-customize)). If you don't know a shortcut, search for the action
 in the palette.
 
 ## 4. Everyday work
@@ -104,7 +105,34 @@ Open **Plugins → Manage Plugins**:
 
 You can write your own with a single TOML file. See [Plugins](PLUGINS.md).
 
-## 6. Customize
+## 6. AI assistant
+
+Open the panel with Alt+2 or the speech-bubble icon, and choose the assistant at its top.
+
+**With your account: Claude Code or Codex.** Phorge runs the official command-line tool in the panel. It asks you to
+sign in with your Claude or ChatGPT account the first time; Phorge never sees that sign-in. If the tool is missing, the
+panel offers the npm command that installs it. It is linked to Phorge over MCP, so you can say "this file" or "the
+selection", ask about the problems shown, or have a file opened.
+
+**With an API key: Claude API or OpenAI API.** A chat inside Phorge, billed to your API account.
+
+- Paste the key in the panel or in Settings → AI Assistant & MCP Servers. It goes to the system's credential store,
+  not to `settings.toml`. `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` and an `ant auth login` sign-in work too.
+- The assistant lists, reads and searches project files by itself. Files that usually hold secrets (`.env`, keys…)
+  are left out of searches and need your approval to be read.
+- Each edit is shown as a diff to **Allow** or **Deny**; "Allow all edits in this chat" stops the questions, except for
+  `.git`, `.github` and similar folders. Each command is always shown first. The earlier text stays in Local History.
+- Enter sends, Shift+Enter starts a line. "With file.php" tells the assistant which file you are in and sends the
+  selected text.
+- Claude Opus 5.6, the default, needs an account with 30-day data retention. When it declines a request, another Claude
+  model may answer instead.
+- *Server address* points the OpenAI chat to any server with the same Responses API, such as a local one.
+
+**MCP servers.** Settings → AI Assistant & MCP Servers adds servers (a command to run, or an address) whose tools the
+API chats can use; each call is shown first. "Connect and list tools" tests them. Claude Code and Codex use their own
+MCP settings. Only add servers you trust: a local one is a program that runs with your rights.
+
+## 7. Customize
 
 - **Settings → Settings** (Ctrl+,) is the visual editor; **Settings → Edit settings.toml** opens the file itself.
   Changes apply as soon as you save.
@@ -116,11 +144,13 @@ You can write your own with a single TOML file. See [Plugins](PLUGINS.md).
 - **Key bindings:** every command id can be bound in `[keymap]`, for example `"palette.open" = "Ctrl+Shift+A"`.
   On AZERTY keyboards, avoid bindings that need AltGr.
 
-## 7. Troubleshooting
+## 8. Troubleshooting
 
 - **No completion or diagnostics:** the language server is missing or not on the PATH. Install it from the prompt,
   from Languages & Drivers, or by hand, then reopen the project.
 - **A plugin does nothing:** check that it is turned on in Plugins → Installed, and that its tools (cargo-watch, Air,
   Rails…) are installed. Errors in a plugin's `plugin.toml` show up as notifications.
 - **A broken settings or theme file:** Phorge shows the error and keeps the last good values. Fix the file and save.
+- **The AI panel's assistant does not see the IDE:** the link lasts as long as the Phorge window that started it. Close
+  the assistant and start it again from the panel.
 - **The window won't close:** look for the "Unsaved changes" dialog, then save or discard.

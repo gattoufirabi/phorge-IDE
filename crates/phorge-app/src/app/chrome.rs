@@ -311,6 +311,10 @@ impl PhorgeApp {
                     ) {
                         self.settings.ui.show_structure_panel = !on;
                     }
+                    let on = self.settings.ui.show_ai_panel;
+                    if button(ui, "💬", on, None, self.hint("AI Assistant", "view.ai")) {
+                        self.settings.ui.show_ai_panel = !on;
+                    }
                 });
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
                     ui.add_space(4.0);

@@ -32,6 +32,7 @@ roxmltree = "0.20"
 similar = "3.3.0"
 wasmi = "0.46.0"
 wat = "1.258.3"
+phorge-ai = { version = "0.2.0", path = "../phorge-ai" }
 
 [lints]
 workspace = true

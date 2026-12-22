@@ -24,12 +24,14 @@ Headless UI tests render real frames with egui and check them, without opening a
 because they take a few minutes:
 
 ```sh
-PHORGE_CONFIG_DIR=/tmp/phorge-ui cargo test -p phorge ui_screens -- --ignored --nocapture
+PHORGE_CONFIG_DIR=/tmp/phorge-ui cargo test -p phorge ui_screens::ui_screens -- --ignored --nocapture
+PHORGE_CONFIG_DIR=/tmp/phorge-ai cargo test -p phorge ai_panel_chat -- --ignored --nocapture
 PHORGE_CONFIG_DIR=/tmp/phorge-ui cargo test -p phorge ui_tour -- --ignored --nocapture
 ```
 
 `ui_screens` walks the main screens and saves PNG screenshots to `$PHORGE_CONFIG_DIR/shots`. `ui_tour` runs every
-command from the palette and reports any that fail or panic. Both print `UI screens: N problem(s)` at the end.
+command from the palette and reports any that fail or panic. `ai_panel_chat` drives the AI panel
+against a local stand-in for the OpenAI API; give it its own folder. Both print `UI screens: N problem(s)` at the end.
 
 ## Workspace
 
@@ -42,6 +44,7 @@ Small crates with one-way dependencies. Only `phorge-app` knows about the UI.
 | `phorge-config` | Settings, themes, keymap, templates and plugin manifests; TOML loading, saving and hot reload |
 | `phorge-lsp` | Async JSON-RPC language-server client over stdio |
 | `phorge-debug` | Xdebug client (DBGp over TCP) on its own thread |
+| `phorge-ai` | Claude (official SDK) and OpenAI chats with tools, the MCP client, and the IDE's own MCP server with its `phorge --mcp` bridge. No UI |
 | `phorge-app` | The egui / eframe app: editor widget, panels, terminal (PTY), Git, tests, frameworks, Docker, database, plugins |
 
 Inside `phorge-app`:

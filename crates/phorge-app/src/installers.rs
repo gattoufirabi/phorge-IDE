@@ -81,7 +81,7 @@ impl Manager {
     }
 }
 
-fn on_path(program: &str) -> bool {
+pub fn on_path(program: &str) -> bool {
     let (finder, args): (&str, Vec<&str>) = if cfg!(windows) {
         ("where", vec![program])
     } else {

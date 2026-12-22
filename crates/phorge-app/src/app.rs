@@ -28,6 +28,7 @@ macro_rules! active_lsp {
     };
 }
 
+mod ai_ui;
 mod api_export_ui;
 mod file_dialog;
 mod file_ops_ui;
@@ -247,6 +248,7 @@ pub struct PhorgeApp {
     composer_scripts: Option<Vec<String>>,
     projects: projects_ui::ProjectsState,
     community: community_ui::CommunityState,
+    ai: ai_ui::AiState,
 }
 
 impl PhorgeApp {
@@ -289,6 +291,7 @@ impl PhorgeApp {
             hover: None,
             tasks_tx,
             tasks_rx,
+            ai: ai_ui::AiState::default(),
             bottom_tab: BottomTab::default(),
             run_output: Vec::new(),
             find: FindState {
@@ -554,7 +557,10 @@ impl PhorgeApp {
         if egui::Popup::is_any_open(ctx) {
             return;
         }
-        let any = self.installer.open || self.plugin_mgr.open || self.settings_open;
+        let any = self.installer.open
+            || self.plugin_mgr.open
+            || self.ai.settings_open
+            || self.settings_open;
         if !any || !ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             return;
         }
@@ -562,6 +568,8 @@ impl PhorgeApp {
             self.installer.open = false;
         } else if self.plugin_mgr.open {
             self.plugin_mgr.open = false;
+        } else if self.ai.settings_open {
+            self.ai.settings_open = false;
         } else {
             self.settings_open = false;
         }
@@ -1564,7 +1572,7 @@ impl PhorgeApp {
             std::cmp::Reverse(u8::from(m.shift) + u8::from(m.alt) + u8::from(m.command))
         });
         // The terminal gets every key except Alt chords (tool windows).
-        if ctx.memory(|m| m.has_focus(Terminal::id())) {
+        if ctx.memory(|m| m.has_focus(Terminal::id())) || self.ai.has_focus(ctx) {
             bindings.retain(|(_, _, m)| m.alt && !m.command);
         }
         let mut fired = Vec::new();
@@ -2231,6 +2239,7 @@ impl PhorgeApp {
             "editor.code_actions" => self.request_code_actions(),
             "view.project_panel" => toggle(&mut self.settings.ui.show_project_panel),
             "view.structure_panel" => toggle(&mut self.settings.ui.show_structure_panel),
+            "view.ai" => toggle(&mut self.settings.ui.show_ai_panel),
             "view.bottom_panel" => toggle(&mut self.settings.ui.show_bottom_panel),
             "view.status_bar" => toggle(&mut self.settings.ui.show_status_bar),
             "view.menu_bar" => toggle(&mut self.settings.ui.show_menu_bar),
@@ -2243,6 +2252,7 @@ impl PhorgeApp {
             "view.prev_tab" if !self.docs.is_empty() => {
                 self.active = (self.active + self.docs.len() - 1) % self.docs.len();
             }
+            "settings.ai" => self.open_ai_settings(),
             "settings.open" => self.settings_open = true,
             "settings.edit_file" => self.open_file(&self.store.settings_path()),
             "settings.open_themes" => {
@@ -2521,6 +2531,7 @@ impl PhorgeApp {
                 &[
                     Item("view.project_panel"),
                     Item("view.structure_panel"),
+                    Item("view.ai"),
                     Item("view.bottom_panel"),
                     Sep,
                     Item("view.terminal"),
@@ -2640,6 +2651,7 @@ impl PhorgeApp {
         ];
         let settings = [
             Item("settings.open"),
+            Item("settings.ai"),
             Item("plugins.manage"),
             Item("toolchains.manage"),
             Sep,
@@ -3564,6 +3576,7 @@ impl eframe::App for PhorgeApp {
         self.update_inlay_hints(ctx.input(|i| i.time));
         self.poll_debug(ctx);
         self.poll_tasks();
+        self.poll_ai(ctx);
 
         if ctx.input(|i| i.viewport().close_requested())
             && !self.allow_close
@@ -3595,6 +3608,7 @@ impl eframe::App for PhorgeApp {
         if !classic {
             self.tool_stripe(ctx);
         }
+        self.ai_panel(ctx);
         self.bottom_panel(ctx);
         self.side_panels(ctx);
         self.central(ctx);
@@ -3661,6 +3675,7 @@ impl eframe::App for PhorgeApp {
         }
         self.close_dialog(ctx);
         self.open_project_prompt(ctx);
+        self.ai_settings_window(ctx);
         self.plugin_manager(ctx);
         self.community_review(ctx);
         self.installer_window(ctx);

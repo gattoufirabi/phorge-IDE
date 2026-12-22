@@ -50,6 +50,7 @@ Every part of the interface is configurable: themes, layout, fonts, behaviour an
 | Python | Highlighting, outline (classes, methods, functions, module variables) and Go to Symbol; completion, types and navigation through Pyright (`npm install -g pyright`). The Python plugin adds run file, pytest, venv, pip, Ruff / Black and snippets (`main`, `def`, `dc`, `test`…). Try `examples/python-demo` |
 | React & Next.js | Detected from `package.json`. Framework panel: Next.js pages and API routes, React components, npm / pnpm / yarn / bun scripts. Ctrl+Click on imports (with tsconfig aliases) and components. Snippets via the React and Next.js plugins |
 | Plugins | Plugin Manager (Plugins > Manage Plugins) with bundled React, Next.js, Theme Pack and High Contrast plugins. TOML plugins that wrap external tools (placeholders, stdin, five output modes, key bindings, on-save hooks), and sandboxed WebAssembly plugins that run inside the IDE with their own panels |
+| AI assistant | AI panel (Alt+2). With an **account**: runs the official Claude Code or Codex command line in the panel, which handles the sign-in itself, linked to the IDE over MCP (open files, selection, problems, open a file). With an **API key** (kept in the system's credential store): a chat with Claude, OpenAI or a compatible local server that reads and searches the project and shows each edit as a diff, each command and each MCP call for approval. Tools from your own MCP servers, local or remote |
 | Workflow | Problems panel, session restore, atomic saves (CRLF preserved), trim whitespace / final newline on save, unsaved-changes guard |
 | Customization | Live settings window, `settings.toml` hot reload (edit it inside Phorge), TOML theme files, fully rebindable keymap, movable and toggleable panels, interface zoom, fonts, corner radius |
 
@@ -106,6 +107,16 @@ shell = "pwsh -NoLogo"
 
 [debug]
 port = 9003
+
+[ai]
+assistant = "claude-api"          # claude-code, codex, claude-api or openai-api
+claude_model = "claude-opus-5-6"
+# openai_base_url = "http://localhost:11434/v1"   # a local server instead of OpenAI
+
+[[ai.mcp_servers]]                # tools for the API chats
+name = "docs"
+command = "npx"
+args = ["-y", "some-mcp-server"]
 
 # Docker / remote servers: server path -> local folder (relative to the project)
 [[debug.path_mappings]]
@@ -252,6 +263,7 @@ phorge-syntax  tree-sitter PHP (incremental parse, highlights, outline, errors),
 phorge-config  settings / themes / keymap / plugin manifests, TOML persistence, hot-reload detection
 phorge-lsp     async JSON-RPC LSP client over stdio (channels, never blocks the UI)
 phorge-debug   Xdebug client speaking DBGp over TCP, on its own thread
+phorge-ai      Claude / OpenAI chats with tools, MCP client, the IDE's own MCP server
 phorge-app     egui/eframe desktop app: editor widget, panels, terminal, Git, tests, plugins
 ```
 

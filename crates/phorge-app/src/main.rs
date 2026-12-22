@@ -3,6 +3,7 @@
 //!
 //! Usage: `phorge [PROJECT_DIR | FILE]`
 
+mod ai_tools;
 mod analysis;
 mod api_export;
 mod app;
@@ -38,6 +39,16 @@ mod updates;
 mod wasm;
 
 fn main() -> eframe::Result {
+    // `phorge --mcp <file>`: how an AI assistant reaches the running IDE.
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|a| a == "--mcp") {
+        let file = std::path::PathBuf::from(args.next().unwrap_or_default());
+        if let Err(e) = phorge_ai::ide_server::bridge(&file) {
+            eprintln!("Cannot reach Phorge (is it still running?): {e}");
+            std::process::exit(1);
+        }
+        std::process::exit(0);
+    }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let initial = std::env::args_os().nth(1).map(std::path::PathBuf::from);
 

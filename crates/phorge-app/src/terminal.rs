@@ -23,6 +23,8 @@ pub struct Terminal {
     exited: Arc<AtomicBool>,
     scroll: usize,
     pub request_focus: bool,
+    /// The widget's id; a second terminal on screen needs its own.
+    pub id: Id,
 }
 
 fn nz(n: u16) -> NonZeroU16 {
@@ -101,6 +103,7 @@ impl Terminal {
             exited,
             scroll: 0,
             request_focus: true,
+            id: Self::id(),
         })
     }
 
@@ -143,7 +146,7 @@ impl Terminal {
         }
 
         let (rect, resp) = ui.allocate_exact_size(avail, Sense::click());
-        let id = Self::id();
+        let id = self.id;
         let resp = ui.interact(rect, id, Sense::click()).union(resp);
         if resp.clicked() || std::mem::take(&mut self.request_focus) {
             resp.request_focus();

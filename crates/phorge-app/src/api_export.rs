@@ -589,7 +589,7 @@ mod tests {
         assert!(yaml.contains("info:\n  title: Demo\n"), "{yaml}");
         assert!(yaml.contains("  \"/api/v1/users/{user}\":\n"), "{yaml}");
         assert!(
-            yaml.contains("        - in: path\n          name: user\n"),
+            yaml.contains("        - name: user\n          in: path\n"),
             "{yaml}"
         );
         assert!(
