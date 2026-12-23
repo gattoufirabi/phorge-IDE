@@ -177,6 +177,8 @@ pub struct PhorgeApp {
     md_ratio: f32,
     /// A newer Phorge release, shown in the status bar.
     update: Option<crate::updates::Release>,
+    /// This version; the tests pretend to be an older one.
+    version: &'static str,
     /// `.http` files: the request being sent and the last answer.
     http: http_ui::HttpState,
     allow_close: bool,
@@ -304,6 +306,7 @@ impl PhorgeApp {
             md_view: MdView::Split,
             md_ratio: 0.5,
             update: None,
+            version: env!("CARGO_PKG_VERSION"),
             http: http_ui::HttpState::default(),
             allow_close: false,
             status: None,
@@ -421,17 +424,16 @@ impl PhorgeApp {
 
     fn on_update(&mut self, manual: bool, result: Result<crate::updates::Release, String>) {
         match result {
-            Ok(r) if crate::updates::is_newer(&r.version, env!("CARGO_PKG_VERSION")) => {
+            Ok(r) if crate::updates::is_newer(&r.version, self.version) => {
                 self.notify(format!(
                     "Phorge {} is available: click ⬆ in the status bar to download it",
                     r.version
                 ));
                 self.update = Some(r);
             }
-            Ok(_) if manual => self.notify(format!(
-                "Phorge {} is the latest version",
-                env!("CARGO_PKG_VERSION")
-            )),
+            Ok(_) if manual => {
+                self.notify(format!("Phorge {} is the latest version", self.version));
+            }
             Err(e) if manual => self.notify(format!("Update check failed: {e}")),
             _ => {}
         }
@@ -2855,18 +2857,18 @@ impl PhorgeApp {
                             }
                         }
                         ui.label(RichText::new("UTF-8").small());
-                        if let Some(u) = &self.update {
-                            let label = RichText::new(format!("⬆ Phorge {}", u.version))
-                                .small()
-                                .color(theme::c32(self.theme.ui.accent));
-                            let target = u.download.clone().unwrap_or_else(|| u.page.clone());
-                            if ui
-                                .add(egui::Button::new(label).frame(false))
-                                .on_hover_text(format!("Download the new version\n{target}"))
-                                .clicked()
-                            {
-                                ui.ctx().open_url(egui::OpenUrl::new_tab(target));
-                            }
+                    }
+                    if let Some(u) = &self.update {
+                        let label = RichText::new(format!("⬆ Phorge {}", u.version))
+                            .small()
+                            .color(theme::c32(self.theme.ui.accent));
+                        let target = u.download.clone().unwrap_or_else(|| u.page.clone());
+                        if ui
+                            .add(egui::Button::new(label).frame(false))
+                            .on_hover_text(format!("Download the new version\n{target}"))
+                            .clicked()
+                        {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(target));
                         }
                     }
                 });

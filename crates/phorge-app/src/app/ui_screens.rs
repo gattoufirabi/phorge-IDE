@@ -158,6 +158,8 @@ struct Ui {
     shots: PathBuf,
     problems: Vec<String>,
     pointer: Pos2,
+    /// The links opened in the browser.
+    opened: Vec<String>,
 }
 
 impl Ui {
@@ -173,6 +175,7 @@ impl Ui {
             shots,
             problems: Vec::new(),
             pointer: Pos2::ZERO,
+            opened: Vec::new(),
         }
     }
 
@@ -205,6 +208,11 @@ impl Ui {
                         }
                     }
                 }
+            }
+        }
+        for c in &out.platform_output.commands {
+            if let egui::OutputCommand::OpenUrl(u) = c {
+                self.opened.push(u.url.clone());
             }
         }
         self.last = self.ctx.tessellate(out.shapes, out.pixels_per_point);
@@ -1538,6 +1546,45 @@ fn ai_panel_claude_code() {
         let linked = text.lines().any(|l| l.contains("✔ phorge"));
         ui.check(linked, "Claude Code is connected to the IDE");
     }
+    println!("{} problems: {:#?}", ui.problems.len(), ui.problems);
+    assert!(ui.problems.is_empty());
+}
+
+/// The update check against the real GitHub release, as this version and as
+/// an older one. Needs the network and PHORGE_CONFIG_DIR:
+/// `cargo test -p phorge update_check -- --ignored`.
+#[test]
+#[ignore = "asks GitHub; run with PHORGE_CONFIG_DIR set"]
+fn update_check() {
+    let cfg = PathBuf::from(std::env::var_os("PHORGE_CONFIG_DIR").expect("set PHORGE_CONFIG_DIR"));
+    let shots = cfg.join("shots");
+    std::fs::create_dir_all(&shots).unwrap();
+    let latest = crate::updates::latest().expect("the latest release");
+    println!("{latest:?}");
+
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+    let mut ui = Ui::new(PhorgeApp::new(&cc, None), ctx, shots);
+    let c = ui.ctx.clone();
+    ui.settle(1.0);
+    let newer = crate::updates::is_newer(&latest.version, ui.app.version);
+    ui.app.run_command(&c, "help.check_updates");
+    ui.settle(4.0);
+    ui.shot("update-1-current");
+    let offered = ui.app.update.is_some();
+    ui.check(offered == newer, "an update is offered only when newer");
+
+    ui.app.version = "0.0.1";
+    ui.app.run_command(&c, "help.check_updates");
+    ui.settle(4.0);
+    ui.shot("update-2-older");
+    ui.click(&format!("⬆ Phorge {}", latest.version));
+    ui.settle(0.5);
+    let want = latest.download.unwrap_or(latest.page);
+    println!("opened: {:?}", ui.opened);
+    let right = ui.opened == [want];
+    ui.check(right, "the button opens this platform's download");
     println!("{} problems: {:#?}", ui.problems.len(), ui.problems);
     assert!(ui.problems.is_empty());
 }
