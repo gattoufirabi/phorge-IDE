@@ -91,6 +91,10 @@ git tag -a v0.2.0 -m "Phorge 0.2.0" && git push origin v0.2.0
 `.github/workflows/release.yml` then builds the Windows installer and zip and the Linux `.deb`, AppImage and tarball,
 and attaches them, with checksums, to the GitHub release of that tag. It creates the release if it doesn't exist yet.
 
+Installed copies update themselves from that release (`updates.rs`): they need the `-setup.exe` / `.AppImage` file names
+and run the setup with `/SILENT /relaunch=1`. `.github/workflows/installer.yml` checks that on a real setup.
+`update_check` (asks GitHub) and `update_install` are the headless UI tests of the updater.
+
 ### Code signing (optional)
 
 Unsigned installers trigger a Windows SmartScreen warning ("Windows protected your PC") until enough people have run

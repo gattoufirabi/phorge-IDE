@@ -18,6 +18,12 @@ cargo run --release -p phorge -- path/to/your/project
 
 Phorge is a single program: themes, bundled plugins and icons are built in.
 
+**Updates.** Phorge looks for a new version at startup (Settings can turn this off) or with "Help: Check for Updates",
+and shows ⬆ in the status bar. Click it to download the new version; Phorge checks the file's SHA-256, then installs it
+only when you choose "Restart and update". This works for the Windows installer and the Linux AppImage. Other copies
+(portable zip, `.deb`, your own build) open the download in the browser. Version 0.2.0 and older cannot install updates:
+download the next version by hand once.
+
 ## 2. Open a project
 
 - The start screen lists your **saved** and **recent** projects; click one to open it.

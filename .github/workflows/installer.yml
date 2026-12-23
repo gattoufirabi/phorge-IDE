@@ -1,0 +1,48 @@
+name: Installer
+
+# Builds the Windows setup and runs it the way Phorge's updater does.
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths:
+      - scripts/build-windows.ps1
+      - crates/phorge-app/src/updates.rs
+      - .github/workflows/installer.yml
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Inno Setup
+        shell: pwsh
+        run: if (-not (Get-Command ISCC.exe -ErrorAction SilentlyContinue)) { choco install innosetup -y --no-progress }
+      - name: Build
+        shell: pwsh
+        run: ./scripts/build-windows.ps1
+      - name: Install, then update over it
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist/*-setup.exe).FullName
+          $dir = Join-Path $env:RUNNER_TEMP "Phorge"
+          function Install([string]$log, [string[]]$more) {
+            $p = Start-Process $setup -Wait -PassThru -ArgumentList (@("/SILENT", "/SP-", "/NORESTART", "/LOG=$log") + $more)
+            if ($p.ExitCode -ne 0) { Get-Content $log; throw "setup exited with $($p.ExitCode)" }
+            Get-Content $log -Raw
+          }
+          $runs = [regex]::Escape((Join-Path $dir "phorge.exe"))
+          $first = Install "$env:RUNNER_TEMP\1.log" @("/CURRENTUSER", "/DIR=$dir")
+          if (-not (Test-Path "$dir\unins000.exe")) { throw "no unins000.exe: Phorge would not see that it is installed" }
+          if ($first -match "(?s)Run entry.*Filename: $runs") { throw "a plain silent install must not open Phorge" }
+          Remove-Item "$dir\phorge.exe"
+          # As the updater does: no folder and no mode, they are remembered.
+          $second = Install "$env:RUNNER_TEMP\2.log" @("/relaunch=1")
+          if (-not (Test-Path "$dir\phorge.exe")) { throw "the update went to another folder" }
+          if ($second -notmatch "(?s)Run entry.*Filename: $runs") { $second; throw "Phorge was not opened again" }
+          Write-Host "Updated in place and opened again."

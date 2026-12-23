@@ -143,8 +143,15 @@ Root: HKLM; Subkey: "SYSTEM\CurrentControlSet\Control\Session Manager\Environmen
 
 [Run]
 Filename: "{app}\phorge.exe"; Description: "Launch Phorge"; Flags: nowait postinstall skipifsilent
+; Phorge updates itself with /SILENT /relaunch=1 (crates/phorge-app/src/updates.rs).
+Filename: "{app}\phorge.exe"; Flags: nowait runasoriginaluser; Check: Relaunch
 
 [Code]
+function Relaunch: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:relaunch|0}') = '1');
+end;
+
 function NeedsAddPath(Dir: string): Boolean;
 var Paths: string;
     Ok: Boolean;

@@ -56,6 +56,7 @@ mod toolchain_ui;
 mod ui_screens;
 #[cfg(test)]
 mod ui_tour;
+mod update_ui;
 mod welcome;
 pub use deploy_ui::DeployEvent;
 pub use docker_ui::DockerEvent;
@@ -177,6 +178,7 @@ pub struct PhorgeApp {
     md_ratio: f32,
     /// A newer Phorge release, shown in the status bar.
     update: Option<crate::updates::Release>,
+    updater: update_ui::Updater,
     /// This version; the tests pretend to be an older one.
     version: &'static str,
     /// `.http` files: the request being sent and the last answer.
@@ -306,6 +308,7 @@ impl PhorgeApp {
             md_view: MdView::Split,
             md_ratio: 0.5,
             update: None,
+            updater: Default::default(),
             version: env!("CARGO_PKG_VERSION"),
             http: http_ui::HttpState::default(),
             allow_close: false,
@@ -426,7 +429,7 @@ impl PhorgeApp {
         match result {
             Ok(r) if crate::updates::is_newer(&r.version, self.version) => {
                 self.notify(format!(
-                    "Phorge {} is available: click ⬆ in the status bar to download it",
+                    "Phorge {} is available: click ⬆ in the status bar to update",
                     r.version
                 ));
                 self.update = Some(r);
@@ -2290,6 +2293,7 @@ impl PhorgeApp {
                 TaskEvent::Installer(ev) => self.on_installer(ev),
                 TaskEvent::Docker(ev) => self.on_docker(ev),
                 TaskEvent::Deploy(ev) => self.on_deploy(ev),
+                TaskEvent::UpdateReady(done) => self.on_update_ready(done),
                 TaskEvent::Update { manual, result } => self.on_update(manual, result),
                 TaskEvent::Http(done) => self.on_http(*done),
                 TaskEvent::Toolchains { found, current } => {
@@ -2862,13 +2866,12 @@ impl PhorgeApp {
                         let label = RichText::new(format!("⬆ Phorge {}", u.version))
                             .small()
                             .color(theme::c32(self.theme.ui.accent));
-                        let target = u.download.clone().unwrap_or_else(|| u.page.clone());
                         if ui
                             .add(egui::Button::new(label).frame(false))
-                            .on_hover_text(format!("Download the new version\n{target}"))
+                            .on_hover_text("Update Phorge")
                             .clicked()
                         {
-                            ui.ctx().open_url(egui::OpenUrl::new_tab(target));
+                            self.open_updater();
                         }
                     }
                 });
@@ -3449,11 +3452,13 @@ impl PhorgeApp {
         let Some(choice) = choice else { return };
         let intent = self.confirm_close.take();
         if choice == 2 {
+            self.updater.on_exit = false;
             return;
         }
         if choice == 0 {
             for &i in &dirty {
                 if !self.save_doc(i, ctx) {
+                    self.updater.on_exit = false;
                     return;
                 }
             }
@@ -3611,6 +3616,7 @@ impl eframe::App for PhorgeApp {
             self.tool_stripe(ctx);
         }
         self.ai_panel(ctx);
+        self.update_window(ctx);
         self.bottom_panel(ctx);
         self.side_panels(ctx);
         self.central(ctx);
@@ -3707,6 +3713,7 @@ impl eframe::App for PhorgeApp {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.persist_session();
+        self.install_update();
     }
 }
 

@@ -21,6 +21,8 @@ pub enum TaskEvent {
         manual: bool,
         result: Result<crate::updates::Release, String>,
     },
+    /// The new version was downloaded and verified, or why not.
+    UpdateReady(Result<PathBuf, String>),
     /// Package managers, versions and drivers for "Languages & Drivers".
     Installer(crate::app::InstallerEvent),
     /// Docker engine state, or the result of a container/image action.

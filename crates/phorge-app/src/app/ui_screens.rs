@@ -1581,10 +1581,83 @@ fn update_check() {
     ui.shot("update-2-older");
     ui.click(&format!("⬆ Phorge {}", latest.version));
     ui.settle(0.5);
-    let want = latest.download.unwrap_or(latest.page);
+    // A test program is not an installed copy: only the browser.
+    ui.shot("update-3-browser");
+    let own = ui.find("Download (").is_some();
+    ui.check(!own, "a copy that was not installed cannot update itself");
+    ui.click("Open in the browser");
+    ui.settle(0.5);
+    let want = latest.download.clone().map_or(latest.page, |d| d.url);
     println!("opened: {:?}", ui.opened);
     let right = ui.opened == [want];
     ui.check(right, "the button opens this platform's download");
+    let sha = latest.download.is_some_and(|d| d.sha256.is_some());
+    ui.check(sha, "GitHub publishes the checksum");
+    println!("{} problems: {:#?}", ui.problems.len(), ui.problems);
+    assert!(ui.problems.is_empty());
+}
+
+/// Updating an installed copy, with a local server in the place of GitHub;
+/// nothing is installed: `cargo test -p phorge update_install -- --ignored`.
+#[test]
+#[ignore = "renders the UI; run with PHORGE_CONFIG_DIR set"]
+fn update_install() {
+    use super::update_ui::Step;
+    use crate::updates::{Download, Method, REPO, Release};
+    let cfg = PathBuf::from(std::env::var_os("PHORGE_CONFIG_DIR").expect("set PHORGE_CONFIG_DIR"));
+    let shots = cfg.join("shots");
+    std::fs::create_dir_all(&shots).unwrap();
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+    let mut ui = Ui::new(PhorgeApp::new(&cc, None), ctx, shots);
+    ui.settle(0.5);
+    // Phorge only downloads from its own releases: this address does not
+    // exist, so the download fails.
+    ui.app.update = Some(Release {
+        version: "99.0.0".into(),
+        page: format!("https://github.com/{REPO}/releases"),
+        download: Some(Download {
+            url: format!("https://github.com/{REPO}/releases/download/v99.0.0/p-setup.exe"),
+            size: 5,
+            sha256: Some("2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824".into()),
+        }),
+    });
+    ui.app.updater.open = true;
+    ui.app.updater.method = Some(Method::Setup);
+    ui.settle(0.5);
+    ui.shot("update-4-offer");
+    ui.click("Download (");
+    ui.settle(4.0);
+    ui.shot("update-5-failed");
+    let failed = matches!(ui.app.updater.step, Step::Failed(_));
+    ui.check(failed, "a failed download is reported");
+
+    // A finished download: closing for the update, and changing one's mind.
+    let file = ui.app.store.updates_dir().join("p-setup.exe");
+    ui.app.on_update_ready(Ok(file));
+    ui.settle(0.5);
+    ui.shot("update-6-ready");
+    ui.click("Later");
+    let quiet = !ui.app.updater.open && !ui.app.updater.on_exit;
+    ui.check(quiet, "Later installs nothing");
+    let work = cfg.join("upd-project");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(work.join("a.txt"), "a\n").unwrap();
+    ui.app.open_file(&work.join("a.txt"));
+    ui.settle(0.5);
+    ui.app.docs[0].doc.text.push_str("unsaved");
+    ui.app.docs[0].doc.mark_changed();
+    ui.click("⬆ Phorge 99.0.0");
+    ui.settle(0.5);
+    ui.click("Restart and update");
+    ui.check(ui.app.updater.on_exit, "the update waits for the exit");
+    ui.app.confirm_close = Some(super::CloseIntent::App);
+    ui.settle(0.5);
+    ui.shot("update-7-unsaved");
+    ui.click("Cancel");
+    let kept = !ui.app.updater.on_exit;
+    ui.check(kept, "keeping unsaved files cancels the update");
     println!("{} problems: {:#?}", ui.problems.len(), ui.problems);
     assert!(ui.problems.is_empty());
 }

@@ -82,6 +82,11 @@ impl ConfigStore {
         self.data_dir.join("ai")
     }
 
+    /// Downloaded updates of Phorge.
+    pub fn updates_dir(&self) -> PathBuf {
+        self.data_dir.join("updates")
+    }
+
     pub fn plugins_dir(&self) -> PathBuf {
         self.config_dir.join("plugins")
     }
