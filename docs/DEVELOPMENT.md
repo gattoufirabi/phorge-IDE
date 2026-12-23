@@ -85,7 +85,7 @@ On GitHub, `.github/workflows/ci.yml` runs fmt, clippy (`-D warnings`) and the t
 push and pull request. To publish a version, raise `version` in `Cargo.toml`, commit, then push a matching tag:
 
 ```sh
-git tag -a v0.2.0 -m "Phorge 0.2.0" && git push origin v0.2.0
+git tag -a v0.3.0 -m "Phorge 0.3.0" && git push origin v0.3.0
 ```
 
 `.github/workflows/release.yml` then builds the Windows installer and zip and the Linux `.deb`, AppImage and tarball,
