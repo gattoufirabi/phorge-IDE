@@ -28,6 +28,8 @@ enum Msg {
     KeyError(String),
     /// Whether the CLI of an account mode is installed.
     Cli(Assistant, bool),
+    /// Claude Code's sign-in; `None`: it could not tell.
+    SignIn(Option<tools::SignIn>),
 }
 
 /// Relative path, selected lines (from 1), selected text.
@@ -65,9 +67,11 @@ pub struct AiState {
     rx: Receiver<Msg>,
 
     /// Account modes.
-    terminal: Option<(Assistant, Terminal)>,
-    server: Option<IdeServer>,
+    pub(super) terminal: Option<(Assistant, Terminal)>,
+    pub(super) server: Option<IdeServer>,
     cli_installed: BTreeMap<u8, bool>,
+    /// Claude Code's sign-in, once known.
+    pub(super) sign_in: Option<tools::SignIn>,
 
     /// API modes.
     entries: Vec<Entry>,
@@ -99,6 +103,7 @@ impl Default for AiState {
             terminal: None,
             server: None,
             cli_installed: BTreeMap::new(),
+            sign_in: None,
             entries: Vec::new(),
             input: String::new(),
             turn: None,
@@ -236,6 +241,7 @@ impl PhorgeApp {
                     self.ai.key_source.insert((p as u8, url), Some(source));
                 }
                 Msg::KeyError(e) => self.notify(format!("Could not store the key: {e}")),
+                Msg::SignIn(s) => self.ai.sign_in = s,
                 Msg::Cli(a, there) => {
                     self.ai.cli_installed.insert(a as u8, there);
                 }
@@ -846,7 +852,7 @@ impl PhorgeApp {
         ui.add_space(8.0);
         ui.label(format!(
             "Runs {name}, the command-line assistant, in this panel with your {account} account. \
-             It asks you to sign in by itself the first time; Phorge never sees your account."
+             You sign in with {name} itself; Phorge never sees your account."
         ));
         ui.add_space(4.0);
         ui.weak(
@@ -869,12 +875,18 @@ impl PhorgeApp {
                     let there = std::path::Path::new(&program).is_file()
                         || crate::installers::on_path(&program);
                     let _ = tx.send(Msg::Cli(a, there));
+                    if there && a == Assistant::ClaudeCode {
+                        let _ = tx.send(Msg::SignIn(tools::claude_sign_in(&program)));
+                    }
                     ctx.request_repaint();
                 });
                 true
             }
         };
         if there {
+            if a == Assistant::ClaudeCode {
+                self.claude_sign_in_ui(ui, &program);
+            }
             if ui.button(format!("▶ Start {name}")).clicked() {
                 let ctx = ui.ctx().clone();
                 if let Err(e) = self.start_cli(&ctx, a, &program) {
@@ -899,6 +911,54 @@ impl PhorgeApp {
             }
             if ui.button("Check again").clicked() {
                 self.ai.cli_installed.remove(&(a as u8));
+            }
+        });
+    }
+
+    /// How Claude Code is signed in, or a button to do it.
+    fn claude_sign_in_ui(&mut self, ui: &mut Ui, program: &str) {
+        match &self.ai.sign_in {
+            None => {}
+            Some(tools::SignIn::Account(plan)) => {
+                let plan = plan
+                    .as_ref()
+                    .map(|p| format!(" ({p} plan)"))
+                    .unwrap_or_default();
+                ui.label(format!("✔ Signed in with your Claude account{plan}."));
+            }
+            Some(tools::SignIn::Api) => {
+                ui.label("✔ Signed in with an API key or Console account: usage is billed there.");
+            }
+            Some(tools::SignIn::Out) => {
+                ui.label("You are not signed in to Claude Code yet.");
+                if ui.button("Sign in with your Claude account").clicked() {
+                    let shell = crate::terminal::default_shell(&self.settings.terminal.shell);
+                    let line = format!("{} auth login", ShellKind::of(&shell).program(program));
+                    let cwd = self
+                        .ai_root()
+                        .or_else(|| std::env::current_dir().ok())
+                        .unwrap_or_default();
+                    self.run_in_terminal(line, cwd);
+                    self.watch_sign_in(ui.ctx(), program);
+                }
+            }
+        }
+        ui.add_space(4.0);
+    }
+
+    /// Waits up to five minutes for the sign-in made in the browser.
+    fn watch_sign_in(&mut self, ctx: &Context, program: &str) {
+        let (tx, ctx, program) = (self.ai.tx.clone(), ctx.clone(), program.to_owned());
+        std::thread::spawn(move || {
+            for _ in 0..60 {
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                let now = tools::claude_sign_in(&program);
+                let done = !matches!(now, None | Some(tools::SignIn::Out));
+                if done {
+                    let _ = tx.send(Msg::SignIn(now));
+                    ctx.request_repaint();
+                    return;
+                }
             }
         });
     }

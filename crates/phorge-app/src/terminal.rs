@@ -123,6 +123,13 @@ impl Terminal {
         self.send(format!("{line}\r").as_bytes());
     }
 
+    /// The text on screen.
+    #[cfg(test)]
+    pub fn text(&self) -> String {
+        let p = self.parser.lock().unwrap_or_else(PoisonError::into_inner);
+        p.screen().contents()
+    }
+
     pub fn id() -> Id {
         Id::new("terminal")
     }

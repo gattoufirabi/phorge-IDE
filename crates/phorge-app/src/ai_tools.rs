@@ -481,6 +481,45 @@ pub fn claude_args(config: &Path) -> Vec<String> {
     vec!["--mcp-config".into(), config.display().to_string()]
 }
 
+/// How Claude Code is signed in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignIn {
+    Out,
+    /// A Claude account, with its plan.
+    Account(Option<String>),
+    /// An API key, a Console account or a cloud provider.
+    Api,
+}
+
+/// Asks Claude Code how it is signed in. Slow: not for the UI thread.
+/// `None` when it cannot tell, as with old versions.
+pub fn claude_sign_in(program: &str) -> Option<SignIn> {
+    // npm installs a `.cmd` file on Windows, which only `cmd` finds by name.
+    let mut cmd = if cfg!(windows) {
+        let mut c = std::process::Command::new("cmd");
+        c.arg("/C").arg(program);
+        c
+    } else {
+        std::process::Command::new(program)
+    };
+    cmd.args(["auth", "status", "--json"])
+        .stdin(std::process::Stdio::null());
+    crate::tasks::no_window(&mut cmd);
+    // It exits with 1 when signed out, so only the output counts.
+    parse_sign_in(&cmd.output().ok()?.stdout)
+}
+
+fn parse_sign_in(out: &[u8]) -> Option<SignIn> {
+    let v: Value = serde_json::from_slice(out).ok()?;
+    Some(if !v["loggedIn"].as_bool()? {
+        SignIn::Out
+    } else if v["authMethod"] == "claude.ai" {
+        SignIn::Account(v["subscriptionType"].as_str().map(str::to_owned))
+    } else {
+        SignIn::Api
+    })
+}
+
 /// The `--mcp-config` file for Claude Code.
 pub fn claude_config(exe: &Path, connection: &Path) -> String {
     json!({ "mcpServers": { "phorge": {
@@ -514,6 +553,24 @@ mod tests {
         let d = std::env::temp_dir().join(format!("phorge-ai-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         crate::app::strip_unc(std::fs::canonicalize(d).unwrap())
+    }
+
+    #[test]
+    fn claude_sign_in_states() {
+        let p = |s: &str| parse_sign_in(s.as_bytes());
+        assert_eq!(
+            p(r#"{"loggedIn": false, "authMethod": "none"}"#),
+            Some(SignIn::Out)
+        );
+        assert_eq!(
+            p(r#"{"loggedIn": true, "authMethod": "claude.ai", "subscriptionType": "team"}"#),
+            Some(SignIn::Account(Some("team".into())))
+        );
+        assert_eq!(
+            p(r#"{"loggedIn": true, "authMethod": "api_key"}"#),
+            Some(SignIn::Api)
+        );
+        assert_eq!(p("error: unknown command 'auth'"), None);
     }
 
     #[test]

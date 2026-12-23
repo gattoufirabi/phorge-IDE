@@ -1460,3 +1460,84 @@ fn ai_panel_chat() {
     }
     assert!(ui.problems.is_empty());
 }
+
+/// The real Claude Code in the AI panel, linked to the IDE. It sends no
+/// message, so it uses no tokens. It needs an installed, signed-in CLI;
+/// PHORGE_EXE, a built `phorge`; and PHORGE_PROJECT, a folder that Claude Code
+/// was already told to trust: `cargo test -p phorge ai_panel_claude -- --ignored`.
+#[test]
+#[ignore = "starts the installed Claude Code; see the comment for the variables to set"]
+fn ai_panel_claude_code() {
+    let cfg = PathBuf::from(std::env::var_os("PHORGE_CONFIG_DIR").expect("set PHORGE_CONFIG_DIR"));
+    let exe = PathBuf::from(std::env::var_os("PHORGE_EXE").expect("set PHORGE_EXE"));
+    let shots = cfg.join("shots");
+    std::fs::create_dir_all(&shots).unwrap();
+    let root = PathBuf::from(std::env::var_os("PHORGE_PROJECT").expect("set PHORGE_PROJECT"));
+
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+    let mut ui = Ui::new(PhorgeApp::new(&cc, None), ctx, shots);
+    ui.app.settings.ai = Default::default();
+    ui.app.settings.ui.show_ai_panel = false;
+    ui.app.settings.ui.ai_panel_width = 640.0;
+    ui.app.open_project(root.clone());
+    ui.settle(1.0);
+    let c = ui.ctx.clone();
+    ui.app.run_command(&c, "view.ai");
+    ui.settle(1.0);
+    let start = Instant::now();
+    while ui.app.ai.sign_in.is_none() && start.elapsed().as_secs() < 15 {
+        ui.settle(0.5);
+    }
+    ui.settle(0.5);
+    ui.shot("claude-0-page");
+    println!("sign-in: {:?}", ui.app.ai.sign_in);
+    let known = ui.app.ai.sign_in.is_some();
+    ui.check(known, "the page knows how Claude Code is signed in");
+    ui.click("Start Claude Code");
+    // The running program is this test: point the link at the real one.
+    let link = ui
+        .app
+        .ai
+        .server
+        .as_ref()
+        .expect("the link")
+        .file()
+        .to_path_buf();
+    std::fs::write(
+        link.with_extension("claude.json"),
+        crate::ai_tools::claude_config(&exe, &link),
+    )
+    .unwrap();
+    let screen = |ui: &Ui| ui.app.ai.terminal.as_ref().map(|t| t.1.text());
+    let wait = |ui: &mut Ui, text: &str| {
+        let start = Instant::now();
+        while start.elapsed().as_secs() < 25 {
+            ui.settle(0.5);
+            if screen(ui).is_some_and(|s| s.contains(text)) {
+                return true;
+            }
+        }
+        false
+    };
+    let ready = wait(&mut ui, "Claude Code v");
+    ui.settle(4.0);
+    ui.shot("claude-1-started");
+    ui.check(ready, "Claude Code starts in the panel");
+    if ready {
+        ui.click_at(Pos2::new(1000.0, 400.0));
+        ui.type_text("/mcp");
+        ui.settle(1.5);
+        ui.key(egui::Key::Enter);
+        wait(&mut ui, "phorge");
+        ui.settle(3.0);
+        ui.shot("claude-2-mcp");
+        let text = screen(&ui).unwrap_or_default();
+        println!("{text}");
+        let linked = text.lines().any(|l| l.contains("✔ phorge"));
+        ui.check(linked, "Claude Code is connected to the IDE");
+    }
+    println!("{} problems: {:#?}", ui.problems.len(), ui.problems);
+    assert!(ui.problems.is_empty());
+}

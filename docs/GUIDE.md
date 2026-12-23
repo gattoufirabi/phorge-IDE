@@ -109,8 +109,9 @@ You can write your own with a single TOML file. See [Plugins](PLUGINS.md).
 
 Open the panel with Alt+2 or the speech-bubble icon, and choose the assistant at its top.
 
-**With your account: Claude Code or Codex.** Phorge runs the official command-line tool in the panel. It asks you to
-sign in with your Claude or ChatGPT account the first time; Phorge never sees that sign-in. If the tool is missing, the
+**With your account: Claude Code or Codex.** Phorge runs the official command-line tool in the panel. You sign in
+with that tool, using your Claude or ChatGPT account; Phorge never sees that sign-in. For Claude Code, the panel shows
+whether you are signed in and has a button to do it. If the tool is missing, the
 panel offers the npm command that installs it. It is linked to Phorge over MCP, so you can say "this file" or "the
 selection", ask about the problems shown, or have a file opened.
 
