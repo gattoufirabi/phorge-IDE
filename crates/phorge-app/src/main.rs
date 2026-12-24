@@ -20,6 +20,7 @@ mod framework;
 mod git;
 mod http_client;
 mod icons;
+mod images;
 mod installers;
 mod interpreter;
 mod js;

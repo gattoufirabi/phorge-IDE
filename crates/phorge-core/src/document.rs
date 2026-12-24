@@ -27,6 +27,8 @@ pub enum DocumentError {
     },
     #[error("document has no path; use save_as")]
     NoPath,
+    #[error("{0} is not text: it cannot be edited here")]
+    Binary(PathBuf),
 }
 
 /// An open text buffer, optionally backed by a file.
@@ -40,6 +42,9 @@ pub struct Document {
     saved_version: i32,
     /// Whether the file used CRLF line endings; preserved on save.
     crlf: bool,
+    /// A file shown but not edited, such as an image: `text` is empty and is
+    /// never written.
+    binary: bool,
 }
 
 impl Document {
@@ -56,6 +61,18 @@ impl Document {
         Ok(Self::from_text(Some(path), raw))
     }
 
+    /// A tab for a file that is not text. It never changes and never saves.
+    pub fn open_binary(path: impl Into<PathBuf>) -> Self {
+        Self {
+            binary: true,
+            ..Self::from_text(Some(path.into()), String::new())
+        }
+    }
+
+    pub fn is_binary(&self) -> bool {
+        self.binary
+    }
+
     fn from_text(path: Option<PathBuf>, raw: String) -> Self {
         let crlf = raw.contains("\r\n");
         // Normalise to LF internally; the editor and parsers only see '\n'.
@@ -67,6 +84,7 @@ impl Document {
             version: 0,
             saved_version: 0,
             crlf,
+            binary: false,
         }
     }
 
@@ -83,7 +101,7 @@ impl Document {
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.version != self.saved_version
+        !self.binary && self.version != self.saved_version
     }
 
     pub fn is_php(&self) -> bool {
@@ -119,6 +137,9 @@ impl Document {
     /// Writes atomically (temp file + rename) so a crash never truncates code.
     pub fn save_as(&mut self, path: impl Into<PathBuf>) -> Result<(), DocumentError> {
         let path = path.into();
+        if self.binary {
+            return Err(DocumentError::Binary(path));
+        }
         let err = |source| DocumentError::Write {
             path: path.clone(),
             source,
@@ -147,6 +168,20 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_binary_file_is_never_written() {
+        let file = std::env::temp_dir().join(format!("phorge-bin-{}.png", std::process::id()));
+        fs::write(&file, [0x89, b'P', 0xff]).unwrap();
+        assert!(Document::open(&file).is_err());
+        let mut doc = Document::open_binary(&file);
+        doc.text.push('x');
+        doc.mark_changed();
+        assert!(doc.is_binary() && !doc.is_dirty());
+        assert!(doc.save().is_err());
+        assert_eq!(fs::read(&file).unwrap(), [0x89, b'P', 0xff]);
+        fs::remove_file(file).ok();
+    }
 
     #[test]
     fn crlf_is_preserved_and_dirty_tracking_works() {

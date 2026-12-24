@@ -286,6 +286,56 @@ fn openai_turn_with_a_tool() {
 }
 
 #[test]
+fn images_go_with_the_message() {
+    let image = Image {
+        media_type: "image/png".into(),
+        data: b"png!"[..].into(),
+    };
+    let message = |text: &str| UserMessage {
+        text: text.into(),
+        images: vec![image.clone()],
+    };
+    let (ai, rx) = ai();
+    let reply = || claude_reply(&[json!({"type":"text","text":"A cat."})], "end_turn");
+    let (url, asked) = api(&ai, vec![reply(), reply()]);
+    let e = endpoint(Provider::Claude, &url);
+    ai.send(e.clone(), setup(), vec![], None, message("What is it?"));
+    assert_eq!(play(&rx).1, Ok(()));
+    ai.send(e, setup(), vec![], None, message(""));
+    assert_eq!(play(&rx).1, Ok(()));
+    let block = json!({"type":"image","source":
+        {"type":"base64","media_type":"image/png","data":"cG5nIQ=="}});
+    let first = asked.recv().unwrap().1;
+    assert_eq!(first["messages"][0]["content"][0], block);
+    assert_eq!(first["messages"][0]["content"][1]["text"], "What is it?");
+    // Without a text there is no empty block, which the API would refuse.
+    let second = asked.recv().unwrap().1;
+    assert_eq!(second["messages"][2]["content"], json!([block]));
+
+    let mut chat = Vec::new();
+    let run = Run {
+        turn: 0,
+        endpoint: endpoint(Provider::OpenAi, ""),
+        emit: Arc::new(|_| {}),
+        hub: ai.hub.clone(),
+        http: reqwest::Client::new(),
+    };
+    let frozen = Frozen {
+        system: String::new(),
+        tools: vec![],
+    };
+    let mut c = openai::Chat::new(&run, &frozen, std::mem::take(&mut chat));
+    c.user(&message("What is it?"));
+    assert_eq!(
+        c.items()[0]["content"],
+        json!([
+            {"type":"input_image","image_url":"data:image/png;base64,cG5nIQ==","detail":"auto"},
+            {"type":"input_text","text":"What is it?"},
+        ])
+    );
+}
+
+#[test]
 fn stopping_keeps_the_conversation_usable() {
     let (ai, rx) = ai();
     let (url, _asked) = api(

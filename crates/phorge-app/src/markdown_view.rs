@@ -3,11 +3,13 @@
 //! lists, block quotes, tables, rules, links and images) drawn with egui.
 
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use egui::text::LayoutJob;
 use egui::{Color32, FontId, RichText, Stroke, TextFormat, Ui};
 use phorge_config::Theme;
 use phorge_syntax::{HighlightSpan, Lang, SyntaxTree};
+use regex::Regex;
 
 use crate::theme::c32;
 
@@ -365,7 +367,16 @@ pub fn inline(text: &str) -> Vec<Inline> {
                     continue;
                 }
                 // [text](url "title")
-                let close = find(open + 1, &[']']);
+                // The text may hold brackets of its own, as a linked image does.
+                let mut depth = 0;
+                let close = (open..chars.len()).find(|&k| {
+                    match chars[k] {
+                        '[' => depth += 1,
+                        ']' => depth -= 1,
+                        _ => {}
+                    }
+                    depth == 0
+                });
                 let parsed = close.and_then(|cl| {
                     (chars.get(cl + 1) == Some(&'(')).then_some(cl)?;
                     let end = find(cl + 2, &[')'])?;
@@ -558,6 +569,72 @@ impl Ctx<'_> {
         }
     }
 
+    /// The file of an image of the project; others are shown as links.
+    fn image_file(&self, url: &str) -> Option<PathBuf> {
+        crate::images::local_file(self.base?, url)
+            .filter(|p| crate::images::is_raster(p) || crate::images::is_svg(p))
+    }
+
+    /// Draws an image that opens `target` (else itself) when clicked.
+    fn image(&mut self, ui: &mut Ui, img: &ImgTag, target: Option<&str>) {
+        let alt = if img.alt.is_empty() {
+            &img.url
+        } else {
+            &img.alt
+        };
+        let label = format!("🖼 {alt}");
+        let Some(path) = self.image_file(&img.url) else {
+            return self.link(ui, &label, target.unwrap_or(&img.url));
+        };
+        let shown = crate::images::file(ui.ctx(), &path);
+        let Some(p) = shown.picture else {
+            match shown.error {
+                Some(e) => {
+                    let text = RichText::new(label)
+                        .size(self.size)
+                        .color(c32(self.theme.ui.error));
+                    ui.label(text).on_hover_text(e);
+                }
+                None => {
+                    ui.weak(label);
+                }
+            }
+            return;
+        };
+        let own = p.points();
+        let mut size = match img.width {
+            Some(w) => own * (w / own.x),
+            None => own,
+        };
+        let room = ui.max_rect().width().clamp(16.0, 860.0);
+        if size.x > room {
+            size *= room / size.x;
+        }
+        let texture = egui::load::SizedTexture::new(p.texture(ui.ctx()).id(), size);
+        let r = ui
+            .add(
+                egui::Image::new(texture)
+                    .alt_text(alt)
+                    .sense(egui::Sense::click()),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(target.map_or_else(|| alt.clone(), str::to_owned));
+        if !r.clicked() {
+            return;
+        }
+        match target {
+            Some(u) if u.contains("://") || u.starts_with("mailto:") => {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(u));
+            }
+            Some(u) if u.starts_with('#') => {}
+            Some(u) => {
+                let u = u.split('#').next().unwrap_or(u);
+                self.clicked = self.base.map(|b| Clicked::File(b.join(u)));
+            }
+            None => self.clicked = Some(Clicked::File(path)),
+        }
+    }
+
     fn inlines(&mut self, ui: &mut Ui, text: &str, size: f32, strong: bool) {
         let old = self.size;
         self.size = size;
@@ -593,6 +670,11 @@ impl Ctx<'_> {
                         );
                     }
                     Inline::Link(label, url) => {
+                        // A badge or a picture that is a link.
+                        if let [Inline::Image(alt, src)] = inline(&label).as_slice() {
+                            self.image(ui, &ImgTag::new(alt, src), Some(&url));
+                            continue;
+                        }
                         // Links may hold emphasis or code: show their text plainly.
                         let plain: String = inline(&label)
                             .into_iter()
@@ -611,8 +693,7 @@ impl Ctx<'_> {
                         self.link(ui, &plain, &url);
                     }
                     Inline::Image(alt, url) => {
-                        let label = format!("🖼 {}", if alt.is_empty() { &url } else { &alt });
-                        self.link(ui, &label, &url);
+                        self.image(ui, &ImgTag::new(&alt, &url), None);
                     }
                     Inline::Break => {
                         ui.end_row();
@@ -722,6 +803,14 @@ impl Ctx<'_> {
                     ui.separator();
                     ui.add_space(4.0);
                 }
+                Block::Html(html) if !img_tags(html).is_empty() => {
+                    ui.horizontal_wrapped(|ui| {
+                        for img in img_tags(html) {
+                            self.image(ui, &img, None);
+                        }
+                    });
+                    ui.add_space(6.0);
+                }
                 Block::Html(html) => {
                     ui.label(
                         RichText::new(html)
@@ -734,6 +823,56 @@ impl Ctx<'_> {
             }
         }
     }
+}
+
+/// An image and, from HTML, the width asked for.
+#[derive(Debug, Clone, PartialEq)]
+struct ImgTag {
+    url: String,
+    alt: String,
+    width: Option<f32>,
+}
+
+impl ImgTag {
+    fn new(alt: &str, url: &str) -> Self {
+        Self {
+            url: url.to_owned(),
+            alt: alt.to_owned(),
+            width: None,
+        }
+    }
+}
+
+/// The `<img>` tags of a piece of HTML, as READMEs use to centre a logo.
+fn img_tags(html: &str) -> Vec<ImgTag> {
+    static TAG: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?is)<img\s(?:[^>"']|"[^"]*"|'[^']*')*>"#).expect("a valid pattern")
+    });
+    static ATTR: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?is)\s(src|alt|width)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))"#)
+            .expect("a valid pattern")
+    });
+    TAG.find_iter(html)
+        .filter_map(|tag| {
+            let mut img = ImgTag::new("", "");
+            for a in ATTR.captures_iter(tag.as_str()) {
+                let value = (2..=4).find_map(|i| a.get(i)).map_or("", |m| m.as_str());
+                match a[1].to_ascii_lowercase().as_str() {
+                    "src" => img.url = value.to_owned(),
+                    "alt" => img.alt = value.to_owned(),
+                    // Percentages are left out: the image's own size is used.
+                    _ => {
+                        img.width = value
+                            .trim_end_matches("px")
+                            .parse()
+                            .ok()
+                            .filter(|w| (1.0..10_000.0).contains(w));
+                    }
+                }
+            }
+            (!img.url.is_empty()).then_some(img)
+        })
+        .collect()
 }
 
 /// Like [`show`], in the flow of the page: no scroll area or margin.
@@ -855,6 +994,33 @@ mod tests {
                 Text(" x".into())
             ]
         );
+    }
+
+    #[test]
+    fn linked_images() {
+        assert_eq!(
+            inline("[![CI](ci.svg)](https://x.test) [a [b] c](d) [open"),
+            vec![
+                Inline::Link("![CI](ci.svg)".into(), "https://x.test".into()),
+                Inline::Text(" ".into()),
+                Inline::Link("a [b] c".into(), "d".into()),
+                Inline::Text(" [open".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn html_images() {
+        let html = "<p align=\"center\">\n<img alt='a > b' src=\"docs/a.png\" width=\"120\">\n<IMG src=b.svg width=50%/></p>";
+        let imgs = img_tags(html);
+        assert_eq!(imgs.len(), 2);
+        assert_eq!(
+            (imgs[0].url.as_str(), imgs[0].width),
+            ("docs/a.png", Some(120.0))
+        );
+        assert_eq!(imgs[0].alt, "a > b");
+        assert_eq!((imgs[1].url.as_str(), imgs[1].width), ("b.svg", None));
+        assert!(img_tags("<p>text</p><img alt='x'>").is_empty());
     }
 
     #[test]

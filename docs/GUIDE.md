@@ -99,6 +99,11 @@ in the palette.
   servers set in the project settings.
 - **Config, scripts and docs:** TOML, YAML, INI, `.env`, nginx / Apache configs, XML, Bash and PowerShell are
   highlighted and outlined. Markdown has a live preview: use the **Editor / Split / Preview** switch above the file.
+- **Images:** PNG, JPEG, GIF, WebP (both animated too), BMP, ICO and TIFF files open in a viewer: wheel to zoom, drag
+  to move, double-click to switch between the whole image and its actual size. A file changed by another program is
+  shown again by itself. SVG files open as text with the same preview switch as Markdown, drawn as you type. The
+  Markdown preview shows the project's own images; images from the web stay links, so opening a file contacts no
+  server.
 
 ## 5. Plugins
 
@@ -131,6 +136,8 @@ selection", ask about the problems shown, or have a file opened.
   `.git`, `.github` and similar folders. Each command is always shown first. The earlier text stays in Local History.
 - Enter sends, Shift+Enter starts a line. "With file.php" tells the assistant which file you are in and sends the
   selected text.
+- 📎 adds images to the message: a file, a screenshot from the clipboard, or the image in the current tab. They are
+  scaled down to 2000 pixels at most and sent without their metadata (such as where a photo was taken).
 - Claude Opus 5.6, the default, needs an account with 30-day data retention. When it declines a request, another Claude
   model may answer instead.
 - *Server address* points the OpenAI chat to any server with the same Responses API, such as a local one.

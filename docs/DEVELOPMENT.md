@@ -26,12 +26,14 @@ because they take a few minutes:
 ```sh
 PHORGE_CONFIG_DIR=/tmp/phorge-ui cargo test -p phorge ui_screens::ui_screens -- --ignored --nocapture
 PHORGE_CONFIG_DIR=/tmp/phorge-ai cargo test -p phorge ai_panel_chat -- --ignored --nocapture
+PHORGE_CONFIG_DIR=/tmp/phorge-img cargo test -p phorge image_support -- --ignored --nocapture
 PHORGE_CONFIG_DIR=/tmp/phorge-ui cargo test -p phorge ui_tour -- --ignored --nocapture
 ```
 
 `ui_screens` walks the main screens and saves PNG screenshots to `$PHORGE_CONFIG_DIR/shots`. `ui_tour` runs every
 command from the palette and reports any that fail or panic. `ai_panel_chat` drives the AI panel
-against a local stand-in for the OpenAI API; give it its own folder. Both print `UI screens: N problem(s)` at the end.
+against a local stand-in for the OpenAI API, and `image_support` the image viewer, previews and attachments; give each
+its own folder. They print `N problem(s)` at the end.
 
 ## Workspace
 

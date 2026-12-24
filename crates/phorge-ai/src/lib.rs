@@ -71,6 +71,37 @@ impl ToolReply {
     }
 }
 
+/// A picture sent with a message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Image {
+    /// `image/png`, `image/jpeg`, `image/gif` or `image/webp`.
+    pub media_type: String,
+    pub data: Arc<[u8]>,
+}
+
+impl Image {
+    fn base64(&self) -> String {
+        use base64::Engine;
+        base64::engine::general_purpose::STANDARD.encode(&self.data)
+    }
+}
+
+/// What the user says.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UserMessage {
+    pub text: String,
+    pub images: Vec<Image>,
+}
+
+impl From<&str> for UserMessage {
+    fn from(text: &str) -> Self {
+        Self {
+            text: text.to_owned(),
+            images: Vec::new(),
+        }
+    }
+}
+
 /// The application's answer to a tool call.
 #[derive(Debug)]
 pub enum Decision {
@@ -249,7 +280,7 @@ impl Ai {
         setup: Setup,
         servers: Vec<McpServer>,
         cwd: Option<std::path::PathBuf>,
-        text: String,
+        message: UserMessage,
     ) -> u64 {
         self.stop();
         let turn = 1 + self
@@ -270,7 +301,7 @@ impl Ai {
             let mut conv = conversation.lock().await;
             let mut kept = false;
             let result = tokio::select! {
-                r = run.turn(&mut conv, setup, servers, cwd, text, &mut kept) => r,
+                r = run.turn(&mut conv, setup, servers, cwd, message, &mut kept) => r,
                 // Only a real stop: a dropped sender ends the wait for good.
                 () = async {
                     if stop_rx.wait_for(|s| *s).await.is_err() {
@@ -317,7 +348,7 @@ impl Run {
         setup: Setup,
         servers: Vec<McpServer>,
         cwd: Option<std::path::PathBuf>,
-        text: String,
+        message: UserMessage,
         kept: &mut bool,
     ) -> Result<(), String> {
         if conv.setup.is_none() {
@@ -354,7 +385,7 @@ impl Run {
                     return Ok(());
                 };
                 let mut chat = claude::Chat::new(&*self, &setup, done.clone())?;
-                chat.user(text);
+                chat.user(message);
                 for _ in 0..MAX_STEPS {
                     let step = chat.step().await?;
                     let more = match step {
@@ -383,7 +414,7 @@ impl Run {
                     return Ok(());
                 };
                 let mut chat = openai::Chat::new(&*self, &setup, done.clone());
-                chat.user(&text);
+                chat.user(&message);
                 for _ in 0..MAX_STEPS {
                     let step = chat.step().await?;
                     let more = match step {

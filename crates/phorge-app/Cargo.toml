@@ -34,6 +34,9 @@ sha2 = "0.11"
 wasmi = "0.46.0"
 wat = "1.258.3"
 phorge-ai = { path = "../phorge-ai" }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff"] }
+resvg = "0.51.0"
+arboard = { version = "3.7.0", default-features = false, features = ["image-data"] }
 
 [lints]
 workspace = true

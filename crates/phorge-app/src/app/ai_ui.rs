@@ -10,12 +10,13 @@ use egui::{Align, Color32, Context, Key, Layout, Modifiers, RichText, ScrollArea
 use phorge_ai::keys::{self, KeySource};
 use phorge_ai::{
     Ai, AiEvent, Decision, Endpoint, McpServer, McpStatus, Provider, Reply, Setup, ToolCall,
-    ToolReply, ide_server::IdeServer,
+    ToolReply, UserMessage, ide_server::IdeServer,
 };
 use phorge_config::{AiSettings, Assistant, McpServerSettings};
 
 use super::PhorgeApp;
 use crate::ai_tools as tools;
+use crate::images::Attachment;
 use crate::installers::ShellKind;
 use crate::terminal::Terminal;
 use crate::theme::c32;
@@ -30,6 +31,8 @@ enum Msg {
     Cli(Assistant, bool),
     /// Claude Code's sign-in; `None`: it could not tell.
     SignIn(Option<tools::SignIn>),
+    /// An image prepared for the next message.
+    Image(Result<Attachment, String>),
 }
 
 /// Relative path, selected lines (from 1), selected text.
@@ -55,7 +58,7 @@ struct ToolEntry {
 }
 
 enum Entry {
-    User(String),
+    User(String, Vec<Attachment>),
     Assistant(String),
     Tool(Box<ToolEntry>),
     Note { text: String, error: bool },
@@ -76,6 +79,9 @@ pub struct AiState {
     /// API modes.
     entries: Vec<Entry>,
     input: String,
+    /// Images to send with the next message, and how many are being prepared.
+    images: Vec<Attachment>,
+    preparing: usize,
     /// The running turn, and where its entries start.
     turn: Option<(u64, usize)>,
     /// What the conversation was started with; another one starts a new chat.
@@ -106,6 +112,8 @@ impl Default for AiState {
             sign_in: None,
             entries: Vec::new(),
             input: String::new(),
+            images: Vec::new(),
+            preparing: 0,
             turn: None,
             chat_for: None,
             attach: true,
@@ -178,6 +186,8 @@ const OPENAI_MODELS: [&str; 4] = [
     "gpt-6.1-terra",
     "gpt-6-luna",
 ];
+/// Images one message may carry.
+const MAX_IMAGES: usize = 10;
 const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 fn provider_of(a: Assistant) -> Option<Provider> {
@@ -242,6 +252,16 @@ impl PhorgeApp {
                 }
                 Msg::KeyError(e) => self.notify(format!("Could not store the key: {e}")),
                 Msg::SignIn(s) => self.ai.sign_in = s,
+                Msg::Image(done) => {
+                    self.ai.preparing = self.ai.preparing.saturating_sub(1);
+                    match done {
+                        Ok(_) if self.ai.images.len() >= MAX_IMAGES => {
+                            self.notify(format!("At most {MAX_IMAGES} images per message"));
+                        }
+                        Ok(a) => self.ai.images.push(a),
+                        Err(e) => self.notify(format!("Could not attach the image: {e}")),
+                    }
+                }
                 Msg::Cli(a, there) => {
                     self.ai.cli_installed.insert(a as u8, there);
                 }
@@ -307,10 +327,13 @@ impl PhorgeApp {
             .any(|e| matches!(e, Entry::Tool(_)));
         if !kept && !used_tools {
             // The model remembers nothing of it: give the message back.
-            if let Some(Entry::User(text)) = ai.entries.get(start)
+            if let Some(Entry::User(text, images)) = ai.entries.get(start)
                 && ai.input.is_empty()
             {
                 ai.input = text.clone();
+                if ai.images.is_empty() {
+                    ai.images = images.clone();
+                }
             }
             ai.entries.truncate(start);
         } else {
@@ -427,6 +450,9 @@ impl PhorgeApp {
             .iter()
             .find(|d| d.doc.path.as_deref() == Some(path))
         {
+            if d.doc.is_binary() {
+                return Err("this is an image, not text".into());
+            }
             return Ok(d.doc.text.clone());
         }
         let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
@@ -708,7 +734,8 @@ impl PhorgeApp {
 
     fn ai_send(&mut self, ctx: &Context, provider: Provider) {
         let text = self.ai.input.trim().to_owned();
-        if text.is_empty() || self.ai.turn.is_some() {
+        let nothing = text.is_empty() && self.ai.images.is_empty();
+        if nothing || self.ai.preparing > 0 || self.ai.turn.is_some() {
             return;
         }
         let s = self.settings.ai.clone();
@@ -730,6 +757,10 @@ impl PhorgeApp {
             }
             message.push_str("\n</editor>");
         }
+        let message = UserMessage {
+            text: message.trim_start().to_owned(),
+            images: self.ai.images.iter().map(|a| a.image.clone()).collect(),
+        };
         let name = root
             .as_ref()
             .and_then(|r| r.file_name())
@@ -759,7 +790,8 @@ impl PhorgeApp {
         match sent {
             Ok(turn) => {
                 self.ai.turn = Some((turn, self.ai.entries.len()));
-                self.ai.entries.push(Entry::User(text));
+                let images = std::mem::take(&mut self.ai.images);
+                self.ai.entries.push(Entry::User(text, images));
                 self.ai.input.clear();
             }
             Err(e) => self.ai.note(e, true),
@@ -1166,7 +1198,9 @@ impl PhorgeApp {
                 }
             });
         let mut send = send_key;
+        self.ai_images(ui);
         ui.horizontal(|ui| {
+            self.attach_menu(ui);
             if let Some((name, lines, _)) = self.ai_active() {
                 let short = name.rsplit('/').next().unwrap_or(&name).to_owned();
                 let text = match lines {
@@ -1186,7 +1220,8 @@ impl PhorgeApp {
                     }
                     ui.spinner();
                 } else {
-                    let ready = !self.ai.input.trim().is_empty();
+                    let some = !self.ai.input.trim().is_empty() || !self.ai.images.is_empty();
+                    let ready = some && self.ai.preparing == 0;
                     send |= ui
                         .add_enabled(ready, egui::Button::new("Send"))
                         .on_hover_text("Enter; Shift+Enter for a new line")
@@ -1197,6 +1232,78 @@ impl PhorgeApp {
         ui.add_space(2.0);
         if send {
             self.ai_send(ctx, p);
+        }
+    }
+
+    /// Runs `load` in the background; the image joins the next message.
+    fn attach_image(
+        &mut self,
+        ctx: &Context,
+        load: impl FnOnce(&Context) -> Result<Attachment, String> + Send + 'static,
+    ) {
+        self.ai.preparing += 1;
+        let (tx, ctx) = (self.ai.tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| load(&ctx)))
+                .unwrap_or_else(|_| Err("it could not be read".into()));
+            let _ = tx.send(Msg::Image(done));
+            ctx.request_repaint();
+        });
+    }
+
+    fn attach_menu(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let current = self
+            .active_file()
+            .filter(|p| crate::images::is_raster(p) || crate::images::is_svg(p));
+        ui.menu_button("📎", |ui| {
+            if ui.button("Image file…").clicked() {
+                ui.close();
+                let picked = super::FileDialog::new()
+                    .add_filter("Images", &crate::images::extensions())
+                    .pick_file();
+                if let Some(p) = picked {
+                    self.attach_image(&ctx, move |c| crate::images::attach_file(c, &p));
+                }
+            }
+            if ui.button("Image from the clipboard").clicked() {
+                ui.close();
+                self.attach_image(&ctx, crate::images::attach_clipboard);
+            }
+            if let Some(p) = current
+                && ui.button("The image in the current tab").clicked()
+            {
+                ui.close();
+                self.attach_image(&ctx, move |c| crate::images::attach_file(c, &p));
+            }
+        })
+        .response
+        .on_hover_text("Send an image with the message");
+    }
+
+    /// The images waiting to be sent.
+    fn ai_images(&mut self, ui: &mut Ui) {
+        if self.ai.images.is_empty() && self.ai.preparing == 0 {
+            return;
+        }
+        let mut drop = None;
+        ui.horizontal_wrapped(|ui| {
+            for (i, a) in self.ai.images.iter().enumerate() {
+                thumbnail(ui, a, 48.0);
+                if ui
+                    .small_button("×")
+                    .on_hover_text(format!("Remove {}", a.name))
+                    .clicked()
+                {
+                    drop = Some(i);
+                }
+            }
+            if self.ai.preparing > 0 {
+                ui.spinner();
+            }
+        });
+        if let Some(i) = drop {
+            self.ai.images.remove(i);
         }
     }
 
@@ -1219,14 +1326,23 @@ impl PhorgeApp {
             .show(ui, |ui| {
                 for (i, e) in self.ai.entries.iter().enumerate() {
                     ui.push_id(i, |ui| match e {
-                        Entry::User(t) => {
+                        Entry::User(t, images) => {
                             egui::Frame::new()
                                 .fill(bubble)
                                 .corner_radius(6)
                                 .inner_margin(8)
                                 .show(ui, |ui| {
                                     ui.set_width(ui.available_width());
-                                    ui.add(egui::Label::new(t).wrap().selectable(true));
+                                    if !images.is_empty() {
+                                        ui.horizontal_wrapped(|ui| {
+                                            for a in images {
+                                                thumbnail(ui, a, 96.0);
+                                            }
+                                        });
+                                    }
+                                    if !t.is_empty() {
+                                        ui.add(egui::Label::new(t).wrap().selectable(true));
+                                    }
                                 });
                         }
                         Entry::Assistant(t) => {
@@ -1584,6 +1700,13 @@ fn choice_row(ui: &mut Ui, name: &str, value: &mut String, choices: &[&str]) {
 }
 
 /// Plain text in a box that scrolls.
+fn thumbnail(ui: &mut Ui, a: &Attachment, side: f32) {
+    let size = a.thumb.size_vec2();
+    let size = size * (side / size.max_elem()).min(1.0);
+    ui.add(egui::Image::new(egui::load::SizedTexture::new(a.thumb.id(), size)).alt_text(&a.name))
+        .on_hover_text(&a.name);
+}
+
 fn mono(ui: &mut Ui, id: &str, text: &str, height: f32) {
     ScrollArea::both()
         .id_salt(id)

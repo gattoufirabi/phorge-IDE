@@ -7,6 +7,7 @@ rust-version.workspace = true
 
 [dependencies]
 anthropic = "0.4"
+base64 = "0.22"
 futures-util = "0.3.34"
 getrandom = "0.4.4"
 keyring = "4.2.0"

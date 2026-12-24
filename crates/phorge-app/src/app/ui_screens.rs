@@ -1469,6 +1469,240 @@ fn ai_panel_chat() {
     assert!(ui.problems.is_empty());
 }
 
+/// Images: the viewer, the SVG and Markdown previews and the AI chat (with a
+/// local server in the place of OpenAI).
+#[test]
+#[ignore = "renders the UI; run with PHORGE_CONFIG_DIR set"]
+fn image_support() {
+    use phorge_config::Assistant;
+    let cfg = PathBuf::from(std::env::var_os("PHORGE_CONFIG_DIR").expect("set PHORGE_CONFIG_DIR"));
+    let shots = cfg.join("shots");
+    std::fs::create_dir_all(&shots).unwrap();
+    let work = cfg.join("image-project");
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(work.join("my docs")).unwrap();
+    let file = |name: &str| work.join(name);
+    let red = image::Rgba([220, 20, 20, 255]);
+    // A red square in a transparent margin; a wide picture; a broken one.
+    image::RgbaImage::from_fn(32, 32, |x, y| {
+        let inside = (8..24).contains(&x) && (8..24).contains(&y);
+        if inside { red } else { image::Rgba([0; 4]) }
+    })
+    .save(file("icon.png"))
+    .unwrap();
+    image::RgbImage::from_fn(2400, 1200, |x, y| {
+        image::Rgb([(x / 10) as u8, (y / 5) as u8, 120])
+    })
+    .save(file("my docs/wide photo.jpg"))
+    .unwrap();
+    std::fs::write(file("broken.png"), [0x89, b'P', b'N', b'G', 0xff, 0]).unwrap();
+    let svg = |c: &str| {
+        format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\" width=\"100\" \
+             height=\"100\">\n  <circle cx=\"50\" cy=\"50\" r=\"48\" fill=\"{c}\"/>\n</svg>\n"
+        )
+    };
+    std::fs::write(file("logo.svg"), svg("#1414dc")).unwrap();
+    std::fs::write(
+        file("README.md"),
+        "# Images\n\n![Wide](my%20docs/wide%20photo.jpg)\n\nInline ![Icon](icon.png) here.\n\n\
+         [![Badge](logo.svg)](https://example.test/ci) ![Remote](https://example.test/a.png)\n\n\
+         <p align=\"center\"><img src=\"logo.svg\" alt=\"Centred\" width=\"40\"></p>\n\n\
+         ![Gone](gone.png)\n",
+    )
+    .unwrap();
+
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+    let mut ui = Ui::new(PhorgeApp::new(&cc, None), ctx, shots);
+    ui.app.settings.ai = Default::default();
+    ui.app.settings.ui.show_ai_panel = false;
+    ui.app.open_project(work.clone());
+    let c = ui.ctx.clone();
+    // Most of a colour's pixels, in the frame last drawn.
+    let count = |ui: &Ui, f: fn([u8; 3]) -> bool| {
+        let mut canvas = Canvas::new();
+        canvas.draw(&ui.last, &ui.textures);
+        let px = canvas.px.iter();
+        px.filter(|p| f([p[0], p[1], p[2]].map(|v| (v * 255.0) as u8)))
+            .count()
+    };
+    let is_red = |p: [u8; 3]| p[0] > 200 && p[1] < 40 && p[2] < 40;
+    let is_blue = |p: [u8; 3]| p[2] > 200 && p[0] < 40 && p[1] < 40;
+    let is_green = |p: [u8; 3]| p[1] > 200 && p[0] < 40 && p[2] < 40;
+
+    // ----- the viewer -----
+    ui.app.open_file(&file("icon.png"));
+    ui.settle(1.0);
+    ui.shot("img-1-icon");
+    ui.check(
+        ui.find("32 × 32   PNG").is_some(),
+        "the size and format are shown",
+    );
+    let n = count(&ui, is_red);
+    ui.check(n == 256, &format!("the icon is at its own size ({n} px)"));
+    ui.click("+");
+    ui.frames(3);
+    let n = count(&ui, is_red);
+    ui.check(n == 400, &format!("+ zooms to 125% ({n} px)"));
+    // The wheel, over the image.
+    let at = Pos2::new(700.0, 400.0);
+    ui.run(vec![Event::PointerMoved(at)]);
+    ui.run(vec![Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, 300.0),
+        modifiers: Default::default(),
+    }]);
+    ui.settle(0.5);
+    let n = count(&ui, is_red);
+    ui.check(n > 800, &format!("the wheel zooms in ({n} px)"));
+    ui.shot("img-2-zoomed");
+    ui.click("Fit");
+    ui.frames(3);
+    let n = count(&ui, is_red);
+    ui.check(n == 256, "Fit goes back");
+
+    // Nothing the editor offers may touch the file.
+    let before = std::fs::read(file("icon.png")).unwrap();
+    ui.type_text("x");
+    for id in [
+        "editor.duplicate_line",
+        "editor.undo",
+        "editor.format",
+        "file.save",
+        "file.save_all",
+        "find.open",
+        "editor.hover",
+        "editor.complete",
+    ] {
+        ui.app.run_command(&c, id);
+        ui.frames(3);
+    }
+    ui.key(egui::Key::Escape);
+    ui.check(
+        std::fs::read(file("icon.png")).unwrap() == before,
+        "saving leaves the image as it was",
+    );
+    // Another program changes the file.
+    image::RgbaImage::from_pixel(20, 20, image::Rgba([10, 230, 10, 255]))
+        .save(file("icon.png"))
+        .unwrap();
+    ui.time += 2.0;
+    ui.settle(1.0);
+    let n = count(&ui, is_green);
+    ui.check(n >= 400, &format!("a changed file is shown again ({n} px)"));
+
+    ui.app.open_file(&file("my docs/wide photo.jpg"));
+    ui.settle(2.0);
+    ui.shot("img-3-wide");
+    ui.check(
+        ui.find("2400 × 1200   JPEG").is_some() && ui.find("100%").is_some(),
+        "a large photo opens",
+    );
+    ui.app.open_file(&file("broken.png"));
+    ui.settle(0.7);
+    ui.shot("img-4-broken");
+    ui.check(ui.find("Cannot show it").is_some(), "a broken file says so");
+
+    // ----- SVG -----
+    ui.app.md_view = MdView::Split;
+    ui.app.open_file(&file("logo.svg"));
+    ui.settle(2.0);
+    ui.shot("img-5-svg");
+    let n = count(&ui, is_blue);
+    ui.check(
+        (7000..7500).contains(&n),
+        &format!("the circle is drawn at its size ({n} px)"),
+    );
+    if let Some(od) = ui.app.active_doc() {
+        od.set_text(svg("#14dc14"));
+    }
+    ui.settle(1.0);
+    let n = count(&ui, is_green);
+    ui.check(n > 7000, "the preview follows the edits");
+    if let Some(od) = ui.app.active_doc() {
+        od.set_text("<svg".into());
+    }
+    ui.settle(1.0);
+    let n = count(&ui, is_green);
+    ui.check(
+        n > 7000 && ui.find("⚠").is_some(),
+        "unfinished SVG keeps the last picture, with a warning",
+    );
+    ui.app.close_tab(ui.app.active, true);
+
+    // ----- Markdown -----
+    ui.app.md_view = MdView::Preview;
+    ui.app.open_file(&file("README.md"));
+    ui.settle(2.0);
+    ui.shot("img-6-markdown");
+    for (label, w, h) in [
+        ("Wide", 860.0, 430.0),
+        ("Icon", 20.0, 20.0),
+        ("Badge", 100.0, 100.0),
+        ("Centred", 40.0, 40.0),
+    ] {
+        let r = ui
+            .widgets
+            .iter()
+            .find(|(l, _)| l == label)
+            .map(|(_, r)| r.size());
+        ui.check(
+            r.is_some_and(|s| {
+                if label == "Wide" {
+                    (s.x / s.y - w / h).abs() < 0.02 && s.x > 400.0
+                } else {
+                    (s - vec2(w, h)).length() < 1.5
+                }
+            }),
+            &format!("{label} is drawn in the page ({r:?})"),
+        );
+    }
+    ui.check(
+        ui.find("🖼 Remote").is_some() && ui.find("🖼 Gone").is_some(),
+        "remote and missing images stay names",
+    );
+    ui.click("Wide");
+    ui.settle(0.5);
+    let title = ui.app.docs[ui.app.active].doc.title();
+    ui.check(title == "wide photo.jpg", "clicking an image opens it");
+
+    // ----- the AI chat -----
+    let answer = vec![serde_json::json!({"type": "message", "role": "assistant",
+        "content": [{"type": "output_text", "text": "A gradient."}]})];
+    let (url, asked) = fake_openai(vec![answer]);
+    ui.app.settings.ai.openai_base_url = url;
+    ui.app.settings.ai.assistant = Assistant::OpenaiApi;
+    ui.app.settings.ui.show_ai_panel = true;
+    ui.settle(1.0);
+    ui.click("📎");
+    ui.shot("img-7-attach-menu");
+    ui.click("The image in the current tab");
+    ui.settle(3.0);
+    ui.shot("img-8-attached");
+    ui.click("Send");
+    ui.settle(1.5);
+    let sent = asked.recv_timeout(Duration::from_secs(5));
+    let part = sent.map(|r| r["input"][0]["content"][0].clone());
+    let url = part
+        .ok()
+        .and_then(|p| p["image_url"].as_str().map(str::to_owned))
+        .unwrap_or_default();
+    ui.check(
+        url.starts_with("data:image/png;base64,") || url.starts_with("data:image/jpeg;base64,"),
+        "the image is sent",
+    );
+    ui.check(ui.find("A gradient.").is_some(), "the answer is shown");
+    ui.shot("img-9-answer");
+
+    println!("\n==== images: {} problem(s) ====", ui.problems.len());
+    for p in &ui.problems {
+        println!("- {p}");
+    }
+    assert!(ui.problems.is_empty());
+}
+
 /// The real Claude Code in the AI panel, linked to the IDE. It sends no
 /// message, so it uses no tokens. It needs an installed, signed-in CLI;
 /// PHORGE_EXE, a built `phorge`; and PHORGE_PROJECT, a folder that Claude Code

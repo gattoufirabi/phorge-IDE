@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::{Frozen, Run, Step, ToolCall, ToolReply, clip};
+use crate::{Frozen, Run, Step, ToolCall, ToolReply, UserMessage, clip};
 
 pub const BASE_URL: &str = "https://api.openai.com/v1";
 
@@ -24,8 +24,27 @@ impl<'a> Chat<'a> {
         &self.items
     }
 
-    pub fn user(&mut self, text: &str) {
-        self.items.push(json!({ "role": "user", "content": text }));
+    pub fn user(&mut self, message: &UserMessage) {
+        if message.images.is_empty() {
+            self.items
+                .push(json!({ "role": "user", "content": message.text }));
+            return;
+        }
+        let mut parts: Vec<Value> = message
+            .images
+            .iter()
+            .map(|i| {
+                json!({
+                    "type": "input_image",
+                    "image_url": format!("data:{};base64,{}", i.media_type, i.base64()),
+                    "detail": "auto",
+                })
+            })
+            .collect();
+        if !message.text.is_empty() {
+            parts.push(json!({ "type": "input_text", "text": message.text }));
+        }
+        self.items.push(json!({ "role": "user", "content": parts }));
     }
 
     fn body(&self) -> Value {

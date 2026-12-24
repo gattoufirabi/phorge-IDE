@@ -1,14 +1,15 @@
 //! The Claude API, through Anthropic's Rust SDK.
 
 use anthropic::types::beta::messages::{
-    BetaCacheControl, BetaContentBlock, BetaEffortLevel, BetaFallbacksParam, BetaMessage,
-    BetaMessageParam, BetaOutputConfig, BetaStopReason, BetaTool, BetaToolInputSchema,
-    BetaToolResultBlockParam, BetaToolUseBlock, MessageCreateParams,
+    BetaBase64ImageSourceMediaType, BetaCacheControl, BetaContentBlock, BetaContentBlockParam,
+    BetaEffortLevel, BetaFallbacksParam, BetaImageBlockParamSource, BetaMessage, BetaMessageParam,
+    BetaOutputConfig, BetaStopReason, BetaTool, BetaToolInputSchema, BetaToolResultBlockParam,
+    BetaToolUseBlock, MessageCreateParams,
 };
 use anthropic::{Client, ClientBuilder};
 use serde_json::{Value, json};
 
-use crate::{Frozen, Run, Step, ToolCall, ToolReply};
+use crate::{Frozen, Run, Step, ToolCall, ToolReply, UserMessage};
 
 pub(crate) type Message = BetaMessageParam;
 
@@ -61,8 +62,28 @@ impl<'a> Chat<'a> {
         &self.messages
     }
 
-    pub fn user(&mut self, text: String) {
-        self.messages.push(BetaMessageParam::user(text));
+    pub fn user(&mut self, message: UserMessage) {
+        if message.images.is_empty() {
+            self.messages.push(BetaMessageParam::user(message.text));
+            return;
+        }
+        // Claude reads pictures best before the text about them.
+        let mut blocks: Vec<BetaContentBlockParam> = message
+            .images
+            .iter()
+            .map(|i| {
+                let source = BetaImageBlockParamSource::base64(
+                    i.base64(),
+                    BetaBase64ImageSourceMediaType::from_raw(&i.media_type),
+                );
+                BetaContentBlockParam::image(source)
+            })
+            .collect();
+        // Empty text is refused by the API.
+        if !message.text.is_empty() {
+            blocks.push(BetaContentBlockParam::text(message.text));
+        }
+        self.messages.push(BetaMessageParam::user(blocks));
     }
 
     fn params(&self) -> MessageCreateParams {

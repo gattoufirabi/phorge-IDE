@@ -43,6 +43,7 @@ mod deploy_ui;
 mod docker_ui;
 mod framework_ui;
 mod http_ui;
+mod image_ui;
 mod installer_ui;
 mod intel;
 mod lsp_actions;
@@ -640,7 +641,12 @@ impl PhorgeApp {
             self.active = i;
             return;
         }
-        match Document::open(&path) {
+        let opened = if crate::images::is_raster(&path) && path.is_file() {
+            Ok(Document::open_binary(&path))
+        } else {
+            Document::open(&path)
+        };
+        match opened {
             Ok(doc) => {
                 let mut od = OpenDoc::new(doc);
                 if let Some(diags) = self.lsp_diags.get(&path) {
@@ -668,6 +674,10 @@ impl PhorgeApp {
 
     fn save_doc_with(&mut self, i: usize, ctx: &Context, hooks: bool) -> bool {
         let editor_settings = self.settings.editor.clone();
+        // An image has nothing to save.
+        if self.docs.get(i).is_some_and(|d| d.doc.is_binary()) {
+            return true;
+        }
         // Local history: the text on disk before the first save is kept too.
         if let Some(path) = self.docs.get(i).and_then(|d| d.doc.path.clone())
             && self.history().list(&path).is_empty()
@@ -1979,7 +1989,22 @@ impl PhorgeApp {
                 }
             }
             "file.save_as" => {
-                if let Some(od) = self.active_doc()
+                if let Some(from) = self
+                    .docs
+                    .get(self.active)
+                    .filter(|d| d.doc.is_binary())
+                    .and_then(|d| d.doc.path.clone())
+                {
+                    let name = self.docs[self.active].doc.title();
+                    if let Some(to) = FileDialog::new().set_file_name(name).save_file()
+                        && to != from
+                    {
+                        match std::fs::copy(&from, &to) {
+                            Ok(_) => self.open_file(&to),
+                            Err(e) => self.notify(format!("Could not save a copy: {e}")),
+                        }
+                    }
+                } else if let Some(od) = self.active_doc()
                     && let Some(path) = FileDialog::new().set_file_name(od.doc.title()).save_file()
                 {
                     od.doc.path = Some(path);
@@ -2812,7 +2837,13 @@ impl PhorgeApp {
                             self.bottom_tab = BottomTab::Log;
                         }
                     }
-                    if let Some(od) = self.docs.get(self.active) {
+                    if self
+                        .docs
+                        .get(self.active)
+                        .is_some_and(|d| d.doc.is_binary())
+                    {
+                        ui.label(RichText::new("Image").small());
+                    } else if let Some(od) = self.docs.get(self.active) {
                         let text = &od.doc.text;
                         let byte = od.cursor_byte();
                         let line = LineIndex::new(text).line_of_byte(byte);
@@ -3198,6 +3229,15 @@ impl PhorgeApp {
                             });
                         });
                 });
+            if let Some(od) = self.docs.get(self.active)
+                && od.doc.is_binary()
+                && let Some(p) = &od.doc.path
+            {
+                let shown = crate::images::file(ui.ctx(), p);
+                let id = egui::Id::new(("image-view", od.doc.id));
+                image_ui::show(ui, &shown, &self.theme, id);
+                return;
+            }
             self.update_find_hits();
             self.find_bar_ui(ui);
             self.update_conflicts();
@@ -3254,13 +3294,16 @@ impl PhorgeApp {
                 phorge_syntax::ConfigLang::from_file_name(&n.to_string_lossy())
                     == Some(phorge_syntax::ConfigLang::Markdown)
             });
+            let is_svg = path.as_deref().is_some_and(crate::images::is_svg);
+            // Files with a preview beside their source.
+            let has_preview = is_md || is_svg;
             let mut md_click = None;
             // (whole area, editor half, divider x) in the split view.
             let mut md_split: Option<(egui::Rect, egui::Rect, f32)> = None;
-            if is_md {
+            if has_preview {
                 ui.horizontal(|ui| {
                     ui.add_space(8.0);
-                    ui.weak("Markdown");
+                    ui.weak(if is_svg { "SVG" } else { "Markdown" });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_space(8.0);
                         for (mode, label, tip) in [
@@ -3284,6 +3327,17 @@ impl PhorgeApp {
                     let base = od.doc.path.as_deref().and_then(Path::parent);
                     let id = egui::Id::new(("md-preview", od.doc.id));
                     let theme = &self.theme;
+                    let draw = |ui: &mut egui::Ui| {
+                        if !is_svg {
+                            return crate::markdown_view::show(ui, &od.doc.text, theme, base, id);
+                        }
+                        // The length tells apart texts set without a new version.
+                        let version = (od.doc.version as u64) << 32 | od.doc.text.len() as u64;
+                        let shown =
+                            crate::images::svg_text(ui.ctx(), od.doc.id, version, &od.doc.text);
+                        image_ui::show(ui, &shown, theme, id);
+                        None
+                    };
                     if self.md_view == MdView::Split {
                         // Two clipped halves: neither side can draw over the other.
                         let full = ui.available_rect_before_wrap();
@@ -3299,11 +3353,10 @@ impl PhorgeApp {
                                 .layout(egui::Layout::top_down(egui::Align::Min)),
                         );
                         pui.set_clip_rect(right.intersect(ui.clip_rect()));
-                        md_click =
-                            crate::markdown_view::show(&mut pui, &od.doc.text, theme, base, id);
+                        md_click = draw(&mut pui);
                         md_split = Some((full, left, x));
                     } else {
-                        md_click = crate::markdown_view::show(ui, &od.doc.text, theme, base, id);
+                        md_click = draw(ui);
                     }
                 }
             }
@@ -3330,7 +3383,7 @@ impl PhorgeApp {
                     md_split = Some((full, left, x));
                 }
             }
-            let show_editor = !is_md || self.md_view != MdView::Preview;
+            let show_editor = !has_preview || self.md_view != MdView::Preview;
             if let Some(od) = self.docs.get_mut(self.active).filter(|_| show_editor) {
                 let out = match md_split {
                     Some((_, left, _)) => {
