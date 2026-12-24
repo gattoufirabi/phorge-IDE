@@ -24,6 +24,9 @@ impl PhorgeApp {
     }
 
     pub(super) fn run_last_configuration(&mut self, ctx: &Context) {
+        if self.run_picked_app(ctx) {
+            return;
+        }
         match self.last_run_config {
             Some(i) if i < self.settings.run.configurations.len() => self.run_configuration(ctx, i),
             _ if !self.settings.run.configurations.is_empty() => self.run_configuration(ctx, 0),
@@ -40,6 +43,7 @@ impl PhorgeApp {
             return self.notify("Open a project to use run configurations".into());
         };
         self.last_run_config = Some(i);
+        self.apps.pick = None;
         // Save first so the run sees the current code.
         for k in 0..self.docs.len() {
             if self.docs[k].doc.is_dirty() && self.docs[k].doc.path.is_some() {

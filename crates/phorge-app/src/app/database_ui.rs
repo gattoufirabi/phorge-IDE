@@ -28,14 +28,17 @@ pub(super) struct DbState {
 }
 
 impl PhorgeApp {
+    /// The first `.env` with a database: the project's, else an app's.
+    fn db_env(&self) -> Option<(std::path::PathBuf, DbConnection)> {
+        let root = &self.project.as_ref()?.root;
+        std::iter::once(root)
+            .chain(self.apps.found.modules.iter().map(|m| &m.dir))
+            .find_map(|d| Some((d.clone(), database::from_env_file(d)?)))
+    }
+
     /// The project's `.env` connection, then the configured ones.
     fn db_connections(&self) -> Vec<DbConnection> {
-        let mut all: Vec<DbConnection> = self
-            .project
-            .as_ref()
-            .and_then(|p| database::from_env_file(&p.root))
-            .into_iter()
-            .collect();
+        let mut all: Vec<DbConnection> = self.db_env().map(|(_, c)| c).into_iter().collect();
         all.extend(self.settings.database.connections.iter().cloned());
         all
     }
@@ -45,7 +48,10 @@ impl PhorgeApp {
         let c = all.get(self.db.selected.min(all.len().saturating_sub(1)))?;
         Some(database::resolve(
             c,
-            self.project.as_ref().map(|p| p.root.as_path()),
+            self.db_env()
+                .map(|(d, _)| d)
+                .or_else(|| self.project.as_ref().map(|p| p.root.clone()))
+                .as_deref(),
             &self.interp(),
         ))
     }

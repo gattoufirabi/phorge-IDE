@@ -87,6 +87,17 @@ enum Act {
 }
 
 impl PhorgeApp {
+    /// The app packages of a language are added to.
+    fn packages_root(&self, tool: Tool) -> Option<std::path::PathBuf> {
+        let files: &[&str] = match tool {
+            Tool::Node => &["package.json"],
+            Tool::Go => &["go.mod"],
+            Tool::Python => &["requirements.txt", "pyproject.toml", "manage.py"],
+            Tool::Php => &["composer.json"],
+        };
+        self.tool_root(|d| files.iter().any(|f| d.join(f).is_file()))
+    }
+
     /// Whether a lookup of the window is still running.
     #[cfg(test)]
     pub(super) fn installer_busy(&self) -> bool {
@@ -164,7 +175,7 @@ impl PhorgeApp {
         }
         st.loading_drivers = true;
         let exe = self.tool_exe(tool);
-        let root = self.project.as_ref().map(|p| p.root.clone());
+        let root = self.packages_root(tool);
         std::thread::spawn(move || {
             let ev = match tool {
                 Tool::Php => InstallerEvent::Php(PhpDrivers {
@@ -439,7 +450,7 @@ impl PhorgeApp {
     fn drivers_tab(&mut self, ui: &mut Ui, act: &mut Option<Act>) {
         let tool = self.installer.tool;
         let shell = crate::terminal::default_shell(&self.settings.terminal.shell);
-        let root = self.project.as_ref().map(|p| p.root.clone());
+        let root = self.packages_root(tool);
         let managers = self.installer.managers.clone().unwrap_or_default();
         ui.horizontal(|ui| {
             if self.installer.loading_drivers {
@@ -452,10 +463,7 @@ impl PhorgeApp {
         if tool == Tool::Php {
             return self.php_drivers(ui, &managers, act);
         }
-        let Some(root) = root
-            .filter(|_| tool != Tool::Python)
-            .or_else(|| self.project.as_ref().map(|p| p.root.clone()))
-        else {
+        let Some(root) = root else {
             ui.weak("Open a project to add packages to it.");
             return;
         };

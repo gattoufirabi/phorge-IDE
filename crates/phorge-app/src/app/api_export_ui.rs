@@ -67,7 +67,7 @@ impl PhorgeApp {
         let root = self
             .project
             .as_ref()
-            .map(|p| p.root.clone())
+            .map(|_| self.framework.root.clone())
             .ok_or("No project open")?;
         if next {
             let routes = self
@@ -126,7 +126,14 @@ impl PhorgeApp {
         let Some(project) = self.project.as_ref() else {
             return;
         };
-        let (root, files) = (project.root.clone(), project.tree.files.clone());
+        let root = self.framework.root.clone();
+        let files: Vec<_> = project
+            .tree
+            .files
+            .iter()
+            .filter(|f| f.starts_with(&root))
+            .cloned()
+            .collect();
         let Some(def) = self
             .framework
             .community
@@ -156,9 +163,10 @@ impl PhorgeApp {
     }
 
     pub(super) fn export_api(&mut self, fmt: ExportFormat, next: bool, all: bool) {
-        let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
+        if self.project.is_none() {
             return;
-        };
+        }
+        let root = self.framework.root.clone();
         let routes = match self.api_routes(next, all) {
             Ok(r) if r.is_empty() => return self.notify("No API routes to export".into()),
             Ok(r) => r,

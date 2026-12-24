@@ -30,6 +30,7 @@ macro_rules! active_lsp {
 
 mod ai_ui;
 mod api_export_ui;
+mod apps_ui;
 mod file_dialog;
 mod file_ops_ui;
 mod history_ui;
@@ -236,7 +237,12 @@ pub struct PhorgeApp {
     /// Recently active files, most recent first.
     recent: Vec<PathBuf>,
     intel: intel::IntelState,
+    /// The app the framework panel shows, and the other ones' state.
     framework: framework_ui::FrameworkState,
+    framework_others: HashMap<PathBuf, framework_ui::FrameworkState>,
+    /// The file the framework panel last followed.
+    framework_file: Option<PathBuf>,
+    apps: apps_ui::AppsState,
     templates: Vec<phorge_config::Template>,
     conflicts: Option<conflicts::ConflictCache>,
     last_run_config: Option<usize>,
@@ -250,7 +256,7 @@ pub struct PhorgeApp {
         usize,
         HashMap<usize, crate::editor::LineChange>,
     )>,
-    composer_scripts: Option<Vec<String>>,
+    composer_scripts: Option<(PathBuf, Vec<String>)>,
     projects: projects_ui::ProjectsState,
     community: community_ui::CommunityState,
     ai: ai_ui::AiState,
@@ -360,6 +366,9 @@ impl PhorgeApp {
             analysis_running: false,
             git_marks: None,
             composer_scripts: None,
+            framework_others: HashMap::new(),
+            framework_file: None,
+            apps: apps_ui::AppsState::default(),
             projects: projects_ui::ProjectsState::default(),
             community: community_ui::CommunityState::default(),
         };
@@ -492,16 +501,8 @@ impl PhorgeApp {
         self.keymap = keymap;
         self.plugins = plugins;
         // A plugin added or removed a framework this project uses.
-        if let Some(root) = self.project.as_ref().map(|p| p.root.clone()) {
-            let names = |v: &[(String, phorge_config::FrameworkDef)]| {
-                v.iter()
-                    .map(|(k, f)| format!("{k}/{}", f.name))
-                    .collect::<Vec<_>>()
-            };
-            let found = crate::community::detect_all(&self.plugins, &root);
-            if names(&found) != names(&self.framework.community) {
-                self.detect_framework();
-            }
+        if self.project.is_some() {
+            self.redetect();
         }
         self.wasm.clear();
         self.config_errors.retain(|e| {
@@ -566,11 +567,14 @@ impl PhorgeApp {
         let any = self.installer.open
             || self.plugin_mgr.open
             || self.ai.settings_open
+            || self.apps.edit.is_some()
             || self.settings_open;
         if !any || !ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             return;
         }
-        if self.installer.open {
+        if self.apps.edit.is_some() {
+            self.apps.edit = None;
+        } else if self.installer.open {
             self.installer.open = false;
         } else if self.plugin_mgr.open {
             self.plugin_mgr.open = false;
@@ -605,10 +609,29 @@ impl PhorgeApp {
         tasks::index_symbols(self.tasks_tx.clone(), tree.files.clone());
         self.note_recent_project(&root);
         self.project = Some(Project { root, tree });
+        self.reset_apps();
         self.start_lsp();
         self.git = GitState::default();
         self.git_action(GitAction::Refresh);
         self.detect_framework();
+    }
+
+    /// Looks for apps again; the framework panel starts over only when the
+    /// apps or their frameworks changed.
+    fn redetect(&mut self) {
+        let key = |s: &Self| -> Vec<(PathBuf, String)> {
+            s.apps
+                .found
+                .modules
+                .iter()
+                .map(|m| (m.dir.clone(), m.frameworks().join("/")))
+                .collect()
+        };
+        let before = key(self);
+        self.detect_apps();
+        if key(self) != before {
+            self.detect_framework();
+        }
     }
 
     fn refresh_project(&mut self) {
@@ -619,6 +642,7 @@ impl PhorgeApp {
                 self.settings.project.max_files,
             );
             tasks::index_symbols(self.tasks_tx.clone(), p.tree.files.clone());
+            self.redetect();
         }
     }
 
@@ -871,13 +895,15 @@ impl PhorgeApp {
     }
 
     fn start_php_server(&mut self) {
-        let Some(project) = &self.project else { return };
+        let Some(root) = self.server_root(&["composer.json"]) else {
+            return;
+        };
         let cfg = &self.settings.lsp;
         let init = cfg
             .initialization_options
             .as_ref()
             .and_then(|t| serde_json::to_value(t).ok());
-        match LspClient::spawn(&cfg.command, &cfg.args, &project.root, init) {
+        match LspClient::spawn(&cfg.command, &cfg.args, &root, init) {
             Ok((client, rx)) => {
                 if let Some(v) = self.server_settings(&cfg.command) {
                     client.set_settings(v);
@@ -1106,9 +1132,9 @@ impl PhorgeApp {
         if !self.settings.lsp.enabled {
             return;
         }
-        let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
+        if self.project.is_none() {
             return;
-        };
+        }
         if self.lsp.is_none()
             && !self.servers_tried.contains("PHP")
             && self
@@ -1143,8 +1169,15 @@ impl PhorgeApp {
                 .as_ref()
                 .and_then(|t| serde_json::to_value(t).ok());
             let mut spec = spec;
+            let Some(root) = self.server_root(server_markers(&spec.extensions)) else {
+                return;
+            };
             if spec.command.contains("typescript-language-server") {
-                init = adapt_typescript(&root, &mut spec, init);
+                // The project's TypeScript is in the app being edited.
+                let app = self
+                    .tool_root(|d| d.join("node_modules").join("typescript").is_dir())
+                    .unwrap_or_else(|| root.clone());
+                init = adapt_typescript(&root, &app, &mut spec, init);
             }
             match LspClient::spawn(&spec.command, &spec.args, &root, init) {
                 Ok((client, rx)) => {
@@ -1666,6 +1699,9 @@ impl PhorgeApp {
     }
 
     fn terminal_tab(&mut self, ui: &mut egui::Ui) {
+        if let Some(t) = &mut self.terminal {
+            t.exit_code(); // notices that the shell ended
+        }
         if self.terminal.as_ref().is_some_and(Terminal::has_exited) {
             ui.horizontal(|ui| {
                 ui.weak("The shell exited.");
@@ -1717,7 +1753,16 @@ impl PhorgeApp {
         scope: TestScope,
         opts: crate::testing::TestOptions,
     ) {
-        let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
+        let file = match &scope {
+            TestScope::File(f) => Some(f.clone()),
+            TestScope::Filter { file, .. } => file.clone(),
+            _ => None,
+        };
+        let root = match file {
+            Some(f) => self.php_root_of(&f),
+            None => self.php_root(),
+        };
+        let Some(root) = root else {
             return self.notify("Open a project to run its tests".into());
         };
         // Save first so the tests see the current code.
@@ -1750,7 +1795,7 @@ impl PhorgeApp {
     }
 
     fn composer(&mut self, args: &[&str]) {
-        let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
+        let Some(root) = self.php_root() else {
             return;
         };
         let (program, base) = crate::testing::composer_command(
@@ -1766,16 +1811,32 @@ impl PhorgeApp {
     }
 
     fn composer_tab(&mut self, ui: &mut egui::Ui) {
-        let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
+        let Some(root) = self.php_root() else {
             ui.weak("Open a project to use Composer.");
             return;
         };
-        let scripts = self
-            .composer_scripts
-            .get_or_insert_with(|| crate::testing::composer_scripts(&root))
-            .clone();
+        let scripts = match &self.composer_scripts {
+            Some((r, s)) if *r == root => s.clone(),
+            _ => {
+                let s = crate::testing::composer_scripts(&root);
+                self.composer_scripts = Some((root.clone(), s.clone()));
+                s
+            }
+        };
+        let app = self
+            .apps
+            .found
+            .modules
+            .iter()
+            .find(|m| m.dir == root)
+            .map(|m| m.name.clone());
         let mut run: Option<Vec<String>> = None;
         ui.horizontal(|ui| {
+            if self.apps.found.modules.len() > 1
+                && let Some(app) = &app
+            {
+                ui.label(RichText::new(app).strong());
+            }
             for (label, args) in [
                 ("install", "install"),
                 ("update", "update"),
@@ -1904,7 +1965,7 @@ impl PhorgeApp {
         if id.starts_with("plugin.") {
             return self.run_plugin(ctx, id);
         }
-        if self.docker_command(id) || self.deploy_command(ctx, id) {
+        if self.apps_command(ctx, id) || self.docker_command(id) || self.deploy_command(ctx, id) {
             return;
         }
         match id {
@@ -2033,6 +2094,8 @@ impl PhorgeApp {
             "project.refresh" => self.refresh_project(),
             "project.close" => {
                 self.project = None;
+                self.reset_apps();
+                self.detect_framework();
                 self.lsp = None;
                 self.servers.clear();
                 self.lsp_status = "Language server: off".into();
@@ -2354,7 +2417,7 @@ impl PhorgeApp {
                 }
                 TaskEvent::RunOutput(l) => self.run_output.push(l),
                 TaskEvent::Analysis { tool, path, result } => self.on_analysis(tool, path, result),
-                TaskEvent::Framework(r) => self.on_framework(r),
+                TaskEvent::Framework(root, r) => self.on_framework(&root, r),
                 TaskEvent::Db(r) => self.on_db(r),
                 TaskEvent::Plugin(done) => self.on_plugin_done(*done),
                 TaskEvent::TestsStarted(runner) => {
@@ -2572,6 +2635,7 @@ impl PhorgeApp {
                     Item("view.database"),
                     Item("view.docker"),
                     Item("view.composer"),
+                    Item("view.apps"),
                     Item("view.framework"),
                 ],
             ),
@@ -2594,6 +2658,9 @@ impl PhorgeApp {
             Item("php.run"),
             Item("debug.file"),
             Item("run.last_configuration"),
+            Sep,
+            Item("apps.run_all"),
+            Item("apps.stop_all"),
             Sep,
             Sub(
                 "Tests",
@@ -3047,6 +3114,7 @@ impl PhorgeApp {
                         );
                         ui.selectable_value(&mut self.bottom_tab, BottomTab::Find, "Find");
                         ui.selectable_value(&mut self.bottom_tab, BottomTab::Run, "Run");
+                        ui.selectable_value(&mut self.bottom_tab, BottomTab::Apps, "Apps");
                         let refs = if self.references.symbol.is_empty() {
                             "References".to_owned()
                         } else {
@@ -3091,6 +3159,7 @@ impl PhorgeApp {
                     }
                     BottomTab::Run => panels::lines(ui, &self.run_output, "run"),
                     BottomTab::Terminal => self.terminal_tab(ui),
+                    BottomTab::Apps => self.apps_tab(ui),
                     BottomTab::Composer => self.composer_tab(ui),
                     BottomTab::Framework => self.framework_tab(ui),
                     BottomTab::Database => self.database_tab(ui, ctx),
@@ -3625,6 +3694,7 @@ impl eframe::App for PhorgeApp {
             self.docs.get(self.active).map_or(&[], |d| &d.outline);
         let mut plugin_commands = self.plugin_commands();
         plugin_commands.extend(self.run_config_commands());
+        plugin_commands.extend(self.app_commands());
         let current = self.docs.get(self.active).and_then(|d| d.doc.path.clone());
         let recent: Vec<PathBuf> = self
             .recent
@@ -3679,6 +3749,9 @@ impl eframe::App for PhorgeApp {
         self.close_dialog(ctx);
         self.open_project_prompt(ctx);
         self.ai_settings_window(ctx);
+        self.app_edit_window(ctx);
+        self.follow_file(false);
+        self.tick_apps(ctx);
         self.plugin_manager(ctx);
         self.community_review(ctx);
         self.installer_window(ctx);
@@ -3708,6 +3781,7 @@ impl eframe::App for PhorgeApp {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.persist_session();
+        self.apps.running.clear(); // stops them
         self.install_update();
     }
 }
@@ -3747,10 +3821,11 @@ pub(crate) fn strip_unc(p: PathBuf) -> PathBuf {
 /// typescript-language-server, told where `tsserver` is.
 fn adapt_typescript(
     root: &Path,
+    app: &Path,
     spec: &mut phorge_config::LanguageServer,
     init: Option<serde_json::Value>,
 ) -> Option<serde_json::Value> {
-    let local = root.join("node_modules").join("typescript");
+    let local = app.join("node_modules").join("typescript");
     let global = || {
         let mut cmd = tasks::shell("npm root -g");
         tasks::no_window(&mut cmd);
@@ -3777,7 +3852,7 @@ fn adapt_typescript(
         })
         .unwrap_or(0);
     if major >= 7 {
-        let project_tsc = root
+        let project_tsc = app
             .join("node_modules")
             .join(".bin")
             .join(if cfg!(windows) { "tsc.cmd" } else { "tsc" });
@@ -3789,12 +3864,30 @@ fn adapt_typescript(
         spec.args = vec!["--lsp".into(), "--stdio".into()];
         return init;
     }
-    if local.is_dir() || init.as_ref().is_some_and(|v| v.get("tsserver").is_some()) {
+    // The server finds it by itself only from its own folder.
+    if (local.is_dir() && app == root) || init.as_ref().is_some_and(|v| v.get("tsserver").is_some())
+    {
         return init;
     }
     let mut v = init.unwrap_or_else(|| serde_json::json!({}));
     v["tsserver"] = serde_json::json!({ "path": ts.join("lib").display().to_string() });
     Some(v)
+}
+
+/// The files that mark a project of a language server's language.
+fn server_markers(exts: &[String]) -> &'static [&'static str] {
+    let has = |e: &str| exts.iter().any(|x| x.eq_ignore_ascii_case(e));
+    if has("ts") || has("js") {
+        &["package.json"]
+    } else if has("go") {
+        &["go.mod"]
+    } else if has("rs") {
+        &["Cargo.toml"]
+    } else if has("py") {
+        &["pyproject.toml", "requirements.txt", "manage.py"]
+    } else {
+        &[]
+    }
 }
 
 /// One line of a menu.

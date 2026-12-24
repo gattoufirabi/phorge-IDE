@@ -64,6 +64,8 @@ impl View {
 
 #[derive(Default)]
 pub(super) struct FrameworkState {
+    /// The app's folder.
+    pub(super) root: PathBuf,
     pub(super) kind: Option<Framework>,
     pub(super) js: Option<JsKind>,
     pub(super) next_routes: Option<Vec<NextRoute>>,
@@ -99,48 +101,104 @@ impl FrameworkState {
 }
 
 impl PhorgeApp {
+    /// The framework panel starts on the active file's app, else on the
+    /// first one with a framework.
     pub(super) fn detect_framework(&mut self) {
-        let kind = self
-            .project
-            .as_ref()
-            .and_then(|p| crate::framework::detect(&p.root));
-        let js = self
-            .project
-            .as_ref()
-            .and_then(|p| crate::js::detect(&p.root));
-        let community = self
-            .project
-            .as_ref()
-            .map(|p| crate::community::detect_all(&self.plugins, &p.root))
+        self.framework_others.clear();
+        self.framework_file = None;
+        let file = self
+            .docs
+            .get(self.active)
+            .and_then(|d| d.doc.path.as_deref());
+        let dir = file
+            .and_then(|f| self.module_of(f))
+            .filter(|m| m.has_framework())
+            .or_else(|| self.apps.found.modules.iter().find(|m| m.has_framework()))
+            .map(|m| m.dir.clone())
+            .or_else(|| self.project.as_ref().map(|p| p.root.clone()))
+            .unwrap_or_default();
+        self.framework = self.framework_state(dir);
+    }
+
+    fn framework_state(&self, root: PathBuf) -> FrameworkState {
+        let module = self.apps.found.modules.iter().find(|m| m.dir == root);
+        let (kind, js, community) = module
+            .map(|m| (m.framework, m.js, m.community.clone()))
             .unwrap_or_default();
         let mut views = View::all(kind, js);
         if !community.is_empty() {
             views.push(View::Community);
         }
-        let view = views.first().copied().unwrap_or_default();
-        self.framework = FrameworkState {
+        FrameworkState {
+            root,
             kind,
             js,
-            view,
+            view: views.first().copied().unwrap_or_default(),
             community,
             ..FrameworkState::default()
-        };
+        }
     }
 
-    pub(super) fn on_framework(&mut self, r: FrameworkResult) {
-        self.framework.loading = false;
-        match r {
-            FrameworkResult::Routes(r) => self.framework.routes = Some(r),
-            FrameworkResult::Commands(c) => self.framework.commands = Some(c),
-            FrameworkResult::Models(m) => self.framework.models = Some(m),
-            FrameworkResult::Services(s) => self.framework.services = Some(s),
-            FrameworkResult::PluginRoutes(name, r) => {
-                self.framework.plugin_routes_loading.remove(&name);
-                self.framework.plugin_routes.insert(name, r);
+    /// Shows another app in the framework panel; what was loaded is kept.
+    pub(super) fn select_framework(&mut self, dir: &std::path::Path) {
+        if self.framework.root == dir {
+            return;
+        }
+        let new = self
+            .framework_others
+            .remove(dir)
+            .unwrap_or_else(|| self.framework_state(dir.to_path_buf()));
+        let old = std::mem::replace(&mut self.framework, new);
+        self.framework_others.insert(old.root.clone(), old);
+    }
+
+    /// Follows the active file into its app (`force`: also after another
+    /// app was picked by hand).
+    pub(super) fn follow_file(&mut self, force: bool) {
+        let Some(path) = self
+            .docs
+            .get(self.active)
+            .and_then(|d| d.doc.path.as_deref())
+        else {
+            return;
+        };
+        if !force && self.framework_file.as_deref() == Some(path) {
+            return;
+        }
+        let dir = self
+            .module_of(path)
+            .filter(|m| m.has_framework())
+            .map(|m| m.dir.clone());
+        self.framework_file = Some(path.to_path_buf());
+        if let Some(dir) = dir {
+            self.select_framework(&dir);
+        }
+    }
+
+    pub(super) fn on_framework(&mut self, root: &std::path::Path, r: FrameworkResult) {
+        let st = if self.framework.root == root {
+            &mut self.framework
+        } else {
+            match self.framework_others.get_mut(root) {
+                Some(st) => st,
+                None => return, // another project's
             }
+        };
+        if let FrameworkResult::PluginRoutes(name, r) = r {
+            st.plugin_routes_loading.remove(&name);
+            st.plugin_routes.insert(name, r);
+            return;
+        }
+        st.loading = false;
+        match r {
+            FrameworkResult::Routes(r) => st.routes = Some(r),
+            FrameworkResult::Commands(c) => st.commands = Some(c),
+            FrameworkResult::Models(m) => st.models = Some(m),
+            FrameworkResult::Services(s) => st.services = Some(s),
+            FrameworkResult::PluginRoutes(..) => {}
             FrameworkResult::Hooks(h) => {
-                self.framework.hooks = Some(h);
-                if let Some(name) = self.framework.pending_hook.take() {
+                st.hooks = Some(h);
+                if let Some(name) = st.pending_hook.take() {
                     self.show_hook_usages(&name);
                 }
             }
@@ -164,7 +222,11 @@ impl PhorgeApp {
         }
         let Some(p) = &self.project else { return };
         self.framework.loading = true;
-        crate::framework::load_hooks(&self.tasks_tx, p.tree.files.clone());
+        crate::framework::load_hooks(
+            &self.tasks_tx,
+            self.framework.root.clone(),
+            p.tree.files.clone(),
+        );
     }
 
     fn show_hook_usages(&mut self, name: &str) {
@@ -183,6 +245,7 @@ impl PhorgeApp {
     /// Ctrl+click / Go to Declaration: framework strings first, then the
     /// language server.
     pub(super) fn goto_declaration(&mut self) {
+        self.follow_file(true);
         if self.framework.kind == Some(Framework::WordPress)
             && let Some(name) = self
                 .docs
@@ -194,7 +257,7 @@ impl PhorgeApp {
         if self.goto_script_target() {
             return;
         }
-        let root = self.project.as_ref().map(|p| p.root.clone());
+        let root = self.project.as_ref().map(|_| self.framework.root.clone());
         let target = root.zip(self.docs.get(self.active)).and_then(|(root, od)| {
             crate::framework::string_target(
                 self.framework.kind,
@@ -211,7 +274,7 @@ impl PhorgeApp {
 
     fn console(&mut self, args: Vec<String>) {
         let (Some(root), Some(fw)) = (
-            self.project.as_ref().map(|p| p.root.clone()),
+            self.project.as_ref().map(|_| self.framework.root.clone()),
             self.framework.kind,
         ) else {
             return;
@@ -234,28 +297,30 @@ impl PhorgeApp {
         );
     }
 
-    /// The Framework tab's title: "Laravel", "Next.js", "Laravel · React"…
+    /// The Framework tab's title: "Laravel", "Symfony · Next.js"…, every
+    /// framework of the project once.
     pub(super) fn framework_title(&self) -> Option<String> {
-        let names: Vec<&str> = self
-            .framework
-            .kind
-            .map(Framework::name)
-            .into_iter()
-            .chain(self.framework.js.map(JsKind::name))
-            .chain(
-                self.framework
-                    .community
-                    .iter()
-                    .map(|(_, f)| f.name.as_str()),
-            )
-            .collect();
+        let mut names: Vec<&str> = Vec::new();
+        for n in self.apps.found.modules.iter().flat_map(|m| m.frameworks()) {
+            if !names.contains(&n) {
+                names.push(n);
+            }
+        }
         (!names.is_empty()).then(|| names.join(" · "))
     }
 
     /// In JS / TS files: imports open their file; a component name opens its
     /// definition when no language server answers for the file.
     fn goto_script_target(&mut self) -> bool {
-        let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
+        // The app the file is in: its tsconfig has the aliases.
+        let Some(root) = self
+            .docs
+            .get(self.active)
+            .and_then(|d| d.doc.path.as_deref())
+            .and_then(|f| self.module_of(f))
+            .map(|m| m.dir.clone())
+            .or_else(|| self.project.as_ref().map(|p| p.root.clone()))
+        else {
             return false;
         };
         let Some(od) = self.docs.get(self.active) else {
@@ -361,6 +426,7 @@ impl PhorgeApp {
                     .iter()
                     .filter(|s| s.container.is_empty() && matches!(s.kind, "function" | "class"))
                     .filter(|s| s.name.chars().next().is_some_and(char::is_uppercase))
+                    .filter(|s| s.path.starts_with(root))
                     .filter(|s| s.path.extension().is_some_and(|e| e == "jsx" || e == "tsx"))
                     .map(|s| (s.name.clone(), s.path.clone(), s.line))
                     .collect();
@@ -427,14 +493,23 @@ impl PhorgeApp {
     }
 
     pub(super) fn framework_tab(&mut self, ui: &mut Ui) {
+        let apps: Vec<(PathBuf, String, String)> = self
+            .apps
+            .found
+            .modules
+            .iter()
+            .filter(|m| m.has_framework())
+            .map(|m| (m.dir.clone(), m.name.clone(), m.frameworks().join(" · ")))
+            .collect();
         let (kind, js) = (self.framework.kind, self.framework.js);
         if kind.is_none() && js.is_none() && self.framework.community.is_empty() {
             ui.weak("No Laravel, Symfony, WordPress, React or Next.js project detected (plugins can add more frameworks).");
             return;
         }
-        let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
+        if self.project.is_none() {
             return;
-        };
+        }
+        let root = self.framework.root.clone();
         let php = self.settings.php.executable.clone();
         let interp = self.interp();
         let mut views = View::all(kind, js);
@@ -445,13 +520,38 @@ impl PhorgeApp {
             self.framework.view = views[0];
         }
         let pm = crate::js::package_manager(&root);
-        let title = self.framework_title().unwrap_or_default();
+        let title = |i: &(PathBuf, String, String)| {
+            if apps.len() > 1 {
+                format!("{}  ·  {}", i.1, i.2)
+            } else {
+                i.2.clone()
+            }
+        };
+        let current = apps
+            .iter()
+            .find(|a| a.0 == root)
+            .map(title)
+            .unwrap_or_default();
+        let mut other = None;
         let mut reload = false;
         let mut export = None;
         {
             let st = &mut self.framework;
             ui.horizontal(|ui| {
-                ui.label(RichText::new(&title).strong());
+                if apps.len() > 1 {
+                    ui.menu_button(RichText::new(format!("{current} ▾")).strong(), |ui| {
+                        for a in &apps {
+                            if ui.button(title(a)).clicked() {
+                                other = Some(a.0.clone());
+                                ui.close();
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text("The app shown here (it follows the open file)");
+                } else {
+                    ui.label(RichText::new(&current).strong());
+                }
                 for v in &views {
                     ui.selectable_value(&mut st.view, *v, v.label(kind, pm));
                 }
@@ -470,6 +570,9 @@ impl PhorgeApp {
             });
         }
         ui.separator();
+        if let Some(dir) = other {
+            return self.select_framework(&dir);
+        }
         if let Some(fmt) = export {
             let (next, all) = (
                 self.framework.view == View::NextRoutes,
@@ -512,7 +615,7 @@ impl PhorgeApp {
                         .as_ref()
                         .map(|p| p.tree.files.clone())
                         .unwrap_or_default();
-                    crate::framework::load_hooks(&self.tasks_tx, files);
+                    crate::framework::load_hooks(&self.tasks_tx, root.clone(), files);
                 }
                 View::NextRoutes | View::Components | View::Scripts | View::Community => {}
             }
@@ -800,15 +903,19 @@ impl PhorgeApp {
         {
             return;
         }
-        let (root, files, def, tx) = (
-            p.root.clone(),
-            p.tree.files.clone(),
-            def.clone(),
-            self.tasks_tx.clone(),
-        );
+        let root = self.framework.root.clone();
+        let files: Vec<PathBuf> = p
+            .tree
+            .files
+            .iter()
+            .filter(|f| f.starts_with(&root))
+            .cloned()
+            .collect();
+        let (root, files, def, tx) = (root, files, def.clone(), self.tasks_tx.clone());
         std::thread::spawn(move || {
             let r = crate::plugin_routes::collect(&root, &files, &def);
             let _ = tx.send(crate::tasks::TaskEvent::Framework(
+                root,
                 FrameworkResult::PluginRoutes(def.name, r),
             ));
         });

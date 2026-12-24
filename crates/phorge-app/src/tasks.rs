@@ -48,7 +48,8 @@ pub enum TaskEvent {
         symbols: Vec<crate::palette::WsSymbol>,
     },
     RunOutput(String),
-    Framework(crate::framework::FrameworkResult),
+    /// About the app in this folder.
+    Framework(PathBuf, crate::framework::FrameworkResult),
     Db(crate::database::DbResult),
     Analysis {
         tool: &'static str,

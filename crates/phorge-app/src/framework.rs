@@ -515,9 +515,10 @@ fn collect_php(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
 pub fn load_models(tx: &Sender<TaskEvent>, root: PathBuf) {
     let tx = tx.clone();
     thread::spawn(move || {
-        let _ = tx.send(TaskEvent::Framework(FrameworkResult::Models(scan_models(
-            &root,
-        ))));
+        let _ = tx.send(TaskEvent::Framework(
+            root.clone(),
+            FrameworkResult::Models(scan_models(&root)),
+        ));
     });
 }
 
@@ -554,7 +555,10 @@ pub fn load_services(
             &interp,
         )
         .and_then(|j| parse_services(&j).ok_or_else(|| "unreadable service list".to_owned()));
-        let _ = tx.send(TaskEvent::Framework(FrameworkResult::Services(res)));
+        let _ = tx.send(TaskEvent::Framework(
+            root.clone(),
+            FrameworkResult::Services(res),
+        ));
     });
 }
 
@@ -644,12 +648,12 @@ pub fn hooks_in(text: &str, file: &Path) -> Vec<Hook> {
     out
 }
 
-pub fn load_hooks(tx: &Sender<TaskEvent>, files: Vec<PathBuf>) {
+pub fn load_hooks(tx: &Sender<TaskEvent>, root: PathBuf, files: Vec<PathBuf>) {
     let tx = tx.clone();
     thread::spawn(move || {
         let mut hooks: Vec<Hook> = files
             .iter()
-            .filter(|p| p.extension().is_some_and(|x| x == "php"))
+            .filter(|p| p.starts_with(&root) && p.extension().is_some_and(|x| x == "php"))
             .filter_map(|p| Some(hooks_in(&std::fs::read_to_string(p).ok()?, p)))
             .flatten()
             .collect();
@@ -659,7 +663,10 @@ pub fn load_hooks(tx: &Sender<TaskEvent>, files: Vec<PathBuf>) {
                 .then(a.file.cmp(&b.file))
                 .then(a.line.cmp(&b.line))
         });
-        let _ = tx.send(TaskEvent::Framework(FrameworkResult::Hooks(hooks)));
+        let _ = tx.send(TaskEvent::Framework(
+            root.clone(),
+            FrameworkResult::Hooks(hooks),
+        ));
     });
 }
 
@@ -689,6 +696,7 @@ fn console_cmd(
     let mut all = vec![script.display().to_string()];
     all.extend(args.iter().map(|a| (*a).to_owned()));
     let mut cmd = interp.command(php, &all, root, &[], php);
+    cmd.envs(crate::apps::php_env(root));
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -746,7 +754,10 @@ pub fn load_routes(
             }
             (Err(e), _) => Err(e),
         };
-        let _ = tx.send(TaskEvent::Framework(FrameworkResult::Routes(res)));
+        let _ = tx.send(TaskEvent::Framework(
+            root.clone(),
+            FrameworkResult::Routes(res),
+        ));
     });
 }
 
@@ -761,7 +772,10 @@ pub fn load_commands(
     thread::spawn(move || {
         let res = console_cmd(&root, &php, fw, &["list", "--format=json"], &interp)
             .and_then(|j| parse_commands(&j).ok_or_else(|| "unreadable command list".to_owned()));
-        let _ = tx.send(TaskEvent::Framework(FrameworkResult::Commands(res)));
+        let _ = tx.send(TaskEvent::Framework(
+            root.clone(),
+            FrameworkResult::Commands(res),
+        ));
     });
 }
 

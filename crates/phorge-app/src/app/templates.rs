@@ -68,7 +68,10 @@ impl PhorgeApp {
             .project
             .as_ref()
             .zip(path)
-            .and_then(|(p, f)| crate::framework::namespace_for(&p.root, f))
+            .and_then(|(p, f)| {
+                let root = self.php_root_of(f).unwrap_or_else(|| p.root.clone());
+                crate::framework::namespace_for(&root, f)
+            })
             .unwrap_or_else(|| "App".to_owned());
         let dir = path
             .and_then(Path::parent)

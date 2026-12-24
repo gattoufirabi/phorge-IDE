@@ -1,6 +1,7 @@
 //! Integrated terminal: a real pseudo-terminal (ConPTY on Windows) running
 //! the user's shell, with a VT100 emulator drawing the screen.
 
+use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::num::NonZeroU16;
 use std::path::Path;
@@ -45,6 +46,38 @@ pub fn default_shell(configured: &str) -> String {
 
 impl Terminal {
     pub fn spawn(shell: &str, cwd: &Path, ctx: egui::Context) -> anyhow::Result<Self> {
+        let mut parts = shell.split_whitespace();
+        let mut cmd = CommandBuilder::new(parts.next().unwrap_or("sh"));
+        cmd.args(parts);
+        Self::start(cmd, cwd, ctx)
+    }
+
+    /// Runs one command line (no interactive shell around it): the terminal
+    /// ends with it.
+    pub fn spawn_line(
+        line: &str,
+        cwd: &Path,
+        env: &[(String, OsString)],
+        ctx: egui::Context,
+    ) -> anyhow::Result<Self> {
+        let mut cmd;
+        if cfg!(windows) {
+            // cmd reads the line from a variable: passed as an argument, its
+            // quotes would be escaped in a way cmd does not understand.
+            cmd = CommandBuilder::new("cmd.exe");
+            cmd.args(["/D", "/S", "/C", "%PHORGE_LINE%"]);
+            cmd.env("PHORGE_LINE", line);
+        } else {
+            cmd = CommandBuilder::new("sh");
+            cmd.args(["-c", line]);
+        }
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        Self::start(cmd, cwd, ctx)
+    }
+
+    fn start(mut cmd: CommandBuilder, cwd: &Path, ctx: egui::Context) -> anyhow::Result<Self> {
         let (rows, cols) = (24, 100);
         let pair = native_pty_system().openpty(PtySize {
             rows,
@@ -52,9 +85,6 @@ impl Terminal {
             pixel_width: 0,
             pixel_height: 0,
         })?;
-        let mut parts = shell.split_whitespace();
-        let mut cmd = CommandBuilder::new(parts.next().unwrap_or("sh"));
-        cmd.args(parts);
         cmd.cwd(cwd);
         cmd.env("TERM", "xterm-256color");
         let child = pair.slave.spawn_command(cmd)?;
@@ -109,6 +139,40 @@ impl Terminal {
 
     pub fn has_exited(&self) -> bool {
         self.exited.load(Ordering::Relaxed)
+    }
+
+    /// The exit code once the process has ended. On Windows the output
+    /// stream stays open after that, so this is the reliable sign.
+    pub fn exit_code(&mut self) -> Option<u32> {
+        let code = self.child.try_wait().ok().flatten()?.exit_code();
+        self.exited.store(true, Ordering::Relaxed);
+        Some(code)
+    }
+
+    /// Ctrl+C.
+    pub fn interrupt(&mut self) {
+        self.send(b"\x03");
+    }
+
+    /// Ends the process and everything it started.
+    pub fn kill_tree(&mut self) {
+        if let Some(pid) = self.child.process_id() {
+            let mut cmd;
+            if cfg!(windows) {
+                cmd = std::process::Command::new("taskkill");
+                cmd.args(["/PID", &pid.to_string(), "/T", "/F"]);
+            } else {
+                // The terminal's process leads its own group.
+                cmd = std::process::Command::new("kill");
+                cmd.args(["-KILL", "--", &format!("-{pid}")]);
+            }
+            cmd.stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            crate::tasks::no_window(&mut cmd);
+            let _ = cmd.status();
+        }
+        let _ = self.child.kill();
     }
 
     fn send(&mut self, bytes: &[u8]) {

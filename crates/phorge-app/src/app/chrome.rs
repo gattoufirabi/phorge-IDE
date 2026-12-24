@@ -6,6 +6,7 @@
 use egui::{Color32, Context, RichText, Ui, vec2};
 
 use super::PhorgeApp;
+use super::apps_ui::Pick;
 use crate::git::GitAction;
 use crate::panels::BottomTab;
 
@@ -16,6 +17,7 @@ impl PhorgeApp {
             (BottomTab::Problems, "⚠", "Problems".to_owned(), ""),
             (BottomTab::Find, "🔍", "Find".to_owned(), "search.in_files"),
             (BottomTab::Run, "▶", "Run".to_owned(), ""),
+            (BottomTab::Apps, "🚀", "Apps".to_owned(), "view.apps"),
             (
                 BottomTab::Terminal,
                 "🖳",
@@ -182,16 +184,23 @@ impl PhorgeApp {
                         if icon(ui, "🐞", self.hint("Debug current file", "debug.file")) {
                             chosen = Some("debug.file".into());
                         }
-                        let configs = &self.settings.run.configurations;
-                        let current = self
-                            .last_run_config
-                            .and_then(|i| configs.get(i))
-                            .map(|c| c.name.clone());
+                        let configs = self.settings.run.configurations.clone();
+                        let current = match &self.apps.pick {
+                            Some(Pick::All) => Some("All apps".to_owned()),
+                            Some(Pick::One(id)) => Some(self.app_name(id)),
+                            None => self
+                                .last_run_config
+                                .and_then(|i| configs.get(i))
+                                .map(|c| c.name.clone()),
+                        };
                         let run_cmd = if current.is_some() {
                             "run.last_configuration"
                         } else {
                             "php.run"
                         };
+                        if self.any_app_alive() && icon(ui, "⏹", "Stop all apps".into()) {
+                            chosen = Some("apps.stop_all".into());
+                        }
                         if ui
                             .add(
                                 egui::Button::new(
@@ -213,13 +222,37 @@ impl PhorgeApp {
                         ui.menu_button(
                             format!("{} ▾", current.as_deref().unwrap_or("Current File")),
                             |ui| {
+                                if !self.apps.found.runnables.is_empty() {
+                                    let mut pick = None;
+                                    if self.apps.found.runnables.len() > 1
+                                        && ui.button("All apps").clicked()
+                                    {
+                                        pick = Some(Pick::All);
+                                    }
+                                    for r in &self.apps.found.runnables {
+                                        let on = if self.app_alive(&r.id) { "● " } else { "" };
+                                        if ui
+                                            .button(format!("{on}{}  ·  {}", r.name, r.stack))
+                                            .clicked()
+                                        {
+                                            pick = Some(Pick::One(r.id.clone()));
+                                        }
+                                    }
+                                    if pick.is_some() {
+                                        self.apps.pick = pick;
+                                        ui.close();
+                                    }
+                                    ui.separator();
+                                }
                                 if ui.button("Current File").clicked() {
                                     self.last_run_config = None;
+                                    self.apps.pick = None;
                                     ui.close();
                                 }
                                 for (i, c) in configs.iter().enumerate() {
                                     if ui.button(&c.name).clicked() {
                                         self.last_run_config = Some(i);
+                                        self.apps.pick = None;
                                         ui.close();
                                     }
                                 }

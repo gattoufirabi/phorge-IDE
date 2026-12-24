@@ -42,6 +42,7 @@ Every part of the interface is configurable: themes, layout, fonts, behaviour an
 | PHP | Run the current file (Ctrl+Shift+F10) with streamed output, `php -l` lint on save with inline errors |
 | Debugger | Built-in Xdebug client (DBGp, no adapter needed): breakpoints (gutter click, Ctrl+F8) with conditions (Ctrl+Shift+F8), Debug File (Shift+F9), resume F9, step over F8, into F7, out Shift+F8, call stack, variables loaded on demand, watches and evaluate expression. Path mappings for Docker and remote servers; also accepts web requests while listening |
 | Tests | PHPUnit and Pest (Alt+8): run all, current file, test at cursor (Ctrl+Alt+T), rerun failed; results tree with jump to the failing line. Line coverage (Xdebug or PCOV) in the gutter and per file |
+| Several apps in one project | One folder with, say, two Next.js sites, a Symfony API and a Go service: each app is found and listed in the **Apps** panel with its own port, terminal, ▶ / ⏹ and link. **Run all** starts them together. Framework views, Composer, tests and language servers work in the app of the open file |
 | Run configurations | Named scripts, test runs and commands with arguments, environment, interpreter and working directory; Run menu, palette, Shift+F10 reruns the last |
 | Composer | `composer.json` scripts, install / update / dump-autoload, output streamed to the Run panel |
 | Git | Change markers in the gutter, status, unified or side-by-side diff, stage / unstage / revert individual hunks, commit (Alt+9, Ctrl+K), branches (switch / create), pull, push (Ctrl+Shift+K), fetch, log with commit details, blame annotations (Alt+Shift+B), changed words marked in side-by-side diffs, compare a file with any branch or revision, file history. Merge conflicts: tinted in the editor with accept ours / theirs / both. Via the `git` CLI |
@@ -283,6 +284,24 @@ To check the LSP client against a real server:
 ```sh
 cargo run -p phorge-lsp --example smoke -- intelephense examples/demo-project examples/demo-project/index.php 11 18
 ```
+
+## Several apps in one project
+
+Open the folder that holds them all. Phorge looks (4 levels deep) for `package.json` scripts (Next.js, Vite, Nuxt,
+Astro, Angular, Node), Symfony, Laravel, WordPress, plain PHP, Go, Rust, Django, FastAPI, Flask and Docker Compose
+files. The **Apps** panel lists what it found:
+
+- **▶ Run all** starts every ticked app, and so does the toolbar's ▶ when it shows *All apps*. Nothing starts by itself.
+- Ports come from the dev script, then the Dockerfile's `EXPOSE`, then the framework's default; two apps never get the
+  same one. A port taken by another program is reported.
+- **⚙ > How it runs…** changes the command (`{port}` stands for the port), port and environment. This is saved in
+  `settings.toml` (`[[run.apps]]`), not in the project.
+- A Compose file that builds images (usually the deployment one) and an app that a Compose file already runs are left
+  out of *Run all*; tick them to include them.
+- `.ini` files in an app's `.php/` folder are read on top of php.ini (extra extensions, for example).
+- Apps stop when the project or Phorge closes.
+
+With a Docker or SSH interpreter, the remote path stands for the opened folder, not for one of its apps.
 
 ## Frameworks
 

@@ -316,6 +316,8 @@ pub enum BottomTab {
     Problems,
     Find,
     Run,
+    /// The project's apps, each with its own terminal.
+    Apps,
     Log,
     References,
     Terminal,

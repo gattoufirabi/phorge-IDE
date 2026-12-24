@@ -347,6 +347,25 @@ pub struct RunSettings {
     /// Named ways to run something (Run menu, palette, Shift+F10 reruns
     /// the last one).
     pub configurations: Vec<RunConfiguration>,
+    /// Changes to how detected apps run (Apps panel > ⚙).
+    pub apps: Vec<AppSettings>,
+}
+
+/// How a detected app runs, when it differs from what Phorge found.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AppSettings {
+    /// The app's folder (with `#…` for a second thing to run in it).
+    pub id: String,
+    /// The command line, `{port}` standing for the port (empty: detected).
+    pub command: String,
+    /// 0: detected.
+    pub port: u16,
+    /// `KEY=value` entries added to the environment.
+    pub env: Vec<String>,
+    /// Part of "Run all" (unset: Phorge decides).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_all: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

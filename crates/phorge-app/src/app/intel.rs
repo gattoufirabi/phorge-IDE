@@ -256,7 +256,7 @@ impl PhorgeApp {
 
     /// Runs the project's analyser on a file (`manual`: report when none).
     pub(super) fn run_analysis(&mut self, path: PathBuf, manual: bool) {
-        let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
+        let Some(root) = self.php_root_of(&path) else {
             return;
         };
         match crate::analysis::detect(&root, &self.settings.php.analyzer) {

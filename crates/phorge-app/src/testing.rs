@@ -154,6 +154,11 @@ pub fn run_tests(
         format!("--log-junit={}", report.display()),
     ]);
     let mut env = opts.env.clone();
+    if opts.interp.is_local()
+        && let Some((k, v)) = crate::apps::php_env(&root)
+    {
+        env.push((k, v.to_string_lossy().into_owned()));
+    }
     if opts.coverage {
         args.push(format!("--coverage-clover={}", clover.display()));
         // Xdebug needs coverage mode; PCOV ignores this.
@@ -571,6 +576,7 @@ pub fn run_composer(
     )));
     thread::spawn(move || {
         let mut cmd = interp.command(&program, &args, &root, &[], &php);
+        cmd.envs(crate::apps::php_env(&root));
         cmd.stdin(Stdio::null());
         no_window(&mut cmd);
         let out = tx.clone();

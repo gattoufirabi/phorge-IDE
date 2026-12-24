@@ -7,6 +7,7 @@ mod ai_tools;
 mod analysis;
 mod api_export;
 mod app;
+mod apps;
 mod commands;
 mod community;
 mod database;

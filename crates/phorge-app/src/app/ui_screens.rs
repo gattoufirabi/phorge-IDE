@@ -1895,3 +1895,298 @@ fn update_install() {
     println!("{} problems: {:#?}", ui.problems.len(), ui.problems);
     assert!(ui.problems.is_empty());
 }
+
+/// Several apps in one folder: found, run together, each with its own
+/// port, terminal and tools. `PHORGE_LOOK_AT=<folder>` also shows what is
+/// found in a real project (nothing is started there).
+#[test]
+#[ignore = "renders the UI and runs servers; run with PHORGE_CONFIG_DIR set"]
+fn several_apps() {
+    use std::io::{Read, Write};
+    let cfg = PathBuf::from(std::env::var_os("PHORGE_CONFIG_DIR").expect("set PHORGE_CONFIG_DIR"));
+    let shots = cfg.join("shots");
+    std::fs::create_dir_all(&shots).unwrap();
+    let work = cfg.join("platform");
+    let _ = std::fs::remove_dir_all(&work);
+    let put = |name: &str, text: &str| {
+        let p = work.join(name);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    };
+    for site in ["frontend", "backoffice"] {
+        put(
+            &format!("{site}/package.json"),
+            r#"{"scripts":{"dev":"next dev"},"dependencies":{"next":"16","react":"19"}}"#,
+        );
+        put(&format!("{site}/Dockerfile"), "FROM node\nEXPOSE 43100\n");
+        put(
+            &format!("{site}/tsconfig.json"),
+            r#"{"compilerOptions":{"paths":{"@/*":["./*"]}}}"#,
+        );
+        put(&format!("{site}/lib/title.ts"), "export const title = 1;\n");
+        put(
+            &format!("{site}/app/{site}/page.tsx"),
+            "import { title } from \"@/lib/title\";\nexport default function Page() { return null; }\n",
+        );
+        // Stands in for Next.js: answers with its folder.
+        put(
+            &format!("{site}/node_modules/fake.js"),
+            "const p = +process.argv[process.argv.indexOf('--port') + 1];\n\
+             require('http').createServer((q, r) => r.end(process.cwd())).listen(p, () => console.log('ready on ' + p));\n",
+        );
+        put(
+            &format!("{site}/node_modules/.bin/next.cmd"),
+            "@node \"%~dp0..\\fake.js\" %*\r\n",
+        );
+        put(
+            &format!("{site}/node_modules/.bin/next"),
+            "#!/bin/sh\nexec node \"$(dirname \"$0\")/../fake.js\" \"$@\"\n",
+        );
+    }
+    put(
+        "backend/composer.json",
+        r#"{"require":{"symfony/framework-bundle":"7.4"},"autoload":{"psr-4":{"App\\":"src/"}},"scripts":{"hello":"echo hi"}}"#,
+    );
+    put(
+        "backend/bin/console",
+        "<?php echo json_encode(['health' => ['path' => '/api/health', 'method' => 'GET', 'defaults' => ['_controller' => 'App\\\\Controller\\\\Health::show']]]);\n",
+    );
+    put(
+        "backend/public/index.php",
+        "<?php echo 'api ' . ini_get('memory_limit');\n",
+    );
+    put("backend/.php/app.ini", "memory_limit=77M\n");
+    put("backend/Dockerfile", "EXPOSE 43180\n");
+    put("backend/vendor/autoload.php", "<?php\n");
+    put(
+        "backend/src/Controller/Health.php",
+        "<?php\nnamespace App\\Controller;\nclass Health { public function show() {} }\n",
+    );
+    put("chat-api/go.mod", "module chat\n\ngo 1.21\n");
+    put("chat-api/main.go", "package main\n\nfunc main() {}\n");
+    put(
+        "docker-compose.yaml",
+        "services:\n  api:\n    build: ./backend\n",
+    );
+
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+    let mut ui = Ui::new(PhorgeApp::new(&cc, None), ctx, shots);
+    ui.app.settings.run = Default::default();
+    ui.app.settings.ui.show_ai_panel = false;
+    ui.app.settings.ui.show_bottom_panel = false;
+    ui.app.open_project(work.clone());
+    // The Symfony CLI keeps its own state in the home folder: PHP's server.
+    let plain_php = |ui: &mut Ui| ui.app.apps_test_without_symfony();
+    plain_php(&mut ui);
+    let c = ui.ctx.clone();
+    ui.settle(0.5);
+    ui.check(
+        ui.find("All apps ▾").is_some(),
+        "the toolbar offers all apps",
+    );
+
+    let get = |port: u16| -> String {
+        let Ok(mut s) = std::net::TcpStream::connect(("localhost", port)) else {
+            return String::new();
+        };
+        let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+        let _ = s.write_all(b"GET / HTTP/1.0\r\nHost: localhost\r\n\r\n");
+        let mut out = String::new();
+        let _ = s.read_to_string(&mut out);
+        out
+    };
+    let id = |ui: &Ui, name: &str| {
+        let all = &ui.app.apps.found.runnables;
+        all.iter().find(|r| r.name == name).unwrap().id.clone()
+    };
+    let up = |ui: &Ui, name: &str| {
+        ui.app
+            .app_running(&id(ui, name))
+            .is_some_and(|a| a.up.load(std::sync::atomic::Ordering::Relaxed))
+    };
+    let wait = |ui: &mut Ui, secs: u64, f: &dyn Fn(&Ui) -> bool| {
+        let end = Instant::now() + Duration::from_secs(secs);
+        while !f(ui) && Instant::now() < end {
+            ui.settle(0.2);
+        }
+        f(ui)
+    };
+
+    // ----- all together -----
+    ui.app.run_command(&c, "run.last_configuration");
+    let ok = wait(&mut ui, 40, &|ui| {
+        ["frontend", "backoffice", "backend"]
+            .iter()
+            .all(|n| up(ui, n))
+    });
+    ui.check(ok, "the two sites and the API answer");
+    ui.shot("apps-1-running");
+    let (back, front, api) = (get(43100), get(43101), get(43180));
+    ui.check(back.contains("backoffice"), &format!("43100: {back:?}"));
+    ui.check(front.contains("frontend"), &format!("43101: {front:?}"));
+    ui.check(
+        api.contains("api 77M"),
+        &format!("the API runs with its .php settings: {api:?}"),
+    );
+    ui.check(
+        !ui.app.app_alive(&id(&ui, "services")),
+        "images are not built",
+    );
+    ui.check(ui.find("localhost:43101").is_some(), "addresses are links");
+    ui.check(ui.find("running").is_some(), "states are shown");
+
+    // ----- one at a time -----
+    ui.click("Stop frontend");
+    let ok = wait(&mut ui, 10, &|ui| !ui.app.app_alive(&id(ui, "frontend")));
+    ui.check(ok, "frontend stops");
+    ui.check(get(43101).is_empty(), "its port is free again");
+    ui.check(up(&ui, "backoffice"), "the other site still runs");
+    ui.check(
+        ui.find("stopped").is_some(),
+        "a wanted stop is not a failure",
+    );
+    // Its port taken by something else.
+    let other = std::net::TcpListener::bind("127.0.0.1:43101").unwrap();
+    ui.click("Run frontend");
+    ui.settle(0.3);
+    ui.check(
+        ui.find("Port 43101 is already used by another program: stop it, or change the port (⚙)")
+            .is_some(),
+        "a taken port is explained",
+    );
+    ui.shot("apps-2-port-taken");
+    drop(other);
+    ui.click("Run frontend");
+    let ok = wait(&mut ui, 20, &|ui| up(ui, "frontend"));
+    ui.check(ok, "frontend starts again");
+    // A command of one's own, which fails.
+    let chat = id(&ui, "chat-api");
+    ui.app.settings.run.apps.push(phorge_config::AppSettings {
+        id: chat.clone(),
+        command: "echo no database && exit 3".into(),
+        ..Default::default()
+    });
+    ui.click("Run chat-api");
+    let ok = wait(&mut ui, 10, &|ui| {
+        ui.app.app_running(&chat).and_then(|a| a.exit) == Some(3)
+    });
+    ui.check(ok, "a failed app shows its exit code");
+    ui.settle(0.3);
+    ui.check(
+        ui.find("failed (code 3)").is_some(),
+        "the failure is in the list",
+    );
+    let text = ui.app.app_running(&chat).map(|a| a.term.text());
+    ui.check(
+        text.is_some_and(|t| t.contains("no database")),
+        "its output stays",
+    );
+    ui.shot("apps-3-failed");
+
+    // ----- the tools follow the file -----
+    ui.app
+        .open_file(&work.join("backend/src/Controller/Health.php"));
+    ui.app.settings.ui.show_bottom_panel = true;
+    ui.app.bottom_tab = crate::panels::BottomTab::Framework;
+    let ok = wait(&mut ui, 15, &|ui| ui.find("/api/health").is_some());
+    ui.check(ok, "the Symfony routes show for a backend file");
+    ui.shot("apps-4-symfony");
+    let php = ui.app.php_root();
+    ui.check(
+        php == Some(work.join("backend")),
+        &format!("PHP works in {php:?}"),
+    );
+    let lsp = ui.app.server_root(&["composer.json"]);
+    ui.check(
+        lsp == Some(work.join("backend")),
+        "one PHP app: its server's folder",
+    );
+    let lsp = ui.app.server_root(&["package.json"]);
+    ui.check(lsp == Some(work.clone()), "two sites: the server sees both");
+    for site in ["frontend", "backoffice"] {
+        ui.app
+            .open_file(&work.join(format!("{site}/app/{site}/page.tsx")));
+        ui.settle(0.5);
+        ui.check(
+            ui.find(&format!("/{site}")).is_some(),
+            "the site's own pages show",
+        );
+        ui.check(
+            ui.app.framework.root == work.join(site),
+            "the panel follows the file",
+        );
+        // Ctrl+click on "@/lib/title" goes to this site's file.
+        if let Some(d) = ui.app.active_doc() {
+            d.goto_byte(26);
+        }
+        ui.frames(3);
+        ui.app.run_command(&c, "navigate.definition");
+        ui.frames(3);
+        let at = ui.app.active_doc().and_then(|d| d.doc.path.clone());
+        ui.check(
+            at == Some(work.join(site).join("lib").join("title.ts")),
+            &format!("@/ in {site} opened {at:?}"),
+        );
+    }
+    ui.shot("apps-5-next");
+    ui.app.apps_test_edit("frontend");
+    ui.settle(0.3);
+    ui.shot("apps-6-edit");
+    ui.key(egui::Key::Escape);
+
+    // ----- closing -----
+    ui.app.run_command(&c, "project.close");
+    ui.settle(0.5);
+    let left: Vec<u16> = [43100, 43101, 43180]
+        .into_iter()
+        .filter(|p| crate::apps::port_open(*p))
+        .collect();
+    ui.check(
+        left.is_empty(),
+        &format!("closing the project stops all: {left:?}"),
+    );
+
+    // ----- with the Symfony CLI, when there is one -----
+    if std::env::var_os("PHORGE_SYMFONY").is_some() && crate::apps::on_path("symfony") {
+        ui.app.open_project(work.clone());
+        ui.app.start_apps(&c, &[id(&ui, "backend")]);
+        let ok = wait(&mut ui, 40, &|ui| up(ui, "backend"));
+        let api = get(43180);
+        ui.check(
+            ok && api.contains("api 77M"),
+            &format!("symfony serves: {api:?}"),
+        );
+        ui.shot("apps-8-symfony-cli");
+        ui.click("Stop backend");
+        let ok = wait(&mut ui, 15, &|ui| !ui.app.app_alive(&id(ui, "backend")));
+        ui.check(
+            ok && !crate::apps::port_open(43180),
+            "the Symfony server stops",
+        );
+        ui.app.run_command(&c, "project.close");
+    }
+
+    // ----- a real project, looked at only -----
+    if let Some(dir) = std::env::var_os("PHORGE_LOOK_AT") {
+        ui.app.settings.run = Default::default();
+        ui.app.open_project(PathBuf::from(dir));
+        for (r, p) in ui.app.apps.found.runnables.iter().zip(&ui.app.apps.ports) {
+            println!(
+                "{:<20} {:<16} {:?} all={} {}",
+                r.name, r.stack, p, r.run_all, r.note
+            );
+        }
+        ui.app.settings.ui.show_bottom_panel = true;
+        ui.app.bottom_tab = crate::panels::BottomTab::Apps;
+        ui.settle(1.0);
+        ui.shot("apps-7-real");
+        ui.check(ui.app.apps.running.is_empty(), "nothing was started there");
+    }
+    println!("\n==== several apps: {} problem(s) ====", ui.problems.len());
+    for p in &ui.problems {
+        println!("- {p}");
+    }
+    assert!(ui.problems.is_empty());
+}

@@ -78,6 +78,9 @@ in the palette.
 - **Languages and versions:** the status bar shows the interpreter used for the file (PHP, Node, Python, Go); click
   it to switch versions. **Languages & Drivers** (in the palette, or from the status-bar menu) installs versions and
   drivers from inside the IDE.
+- **Several apps in one folder:** open the parent folder (two Next.js sites and a Symfony API, for example). The **Apps**
+  window lists them; **▶ Run all** starts them together, each with its own port and terminal. ⚙ changes how one runs.
+  The Framework window, Composer and tests follow the file you are editing.
 - **Run, test and debug:** pick a run configuration in the toolbar and press ▶ (Shift+F10 re-runs the last one).
   PHPUnit / Pest results show in the Tests window; other test commands run as run configurations or plugin commands.
   PHP debugging uses Xdebug, with breakpoints in the gutter.

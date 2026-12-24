@@ -15,8 +15,8 @@ pub use plugins::{
     SaveHook, glob_match, load_icon_pack, load_plugins,
 };
 pub use settings::{
-    AiSettings, Assistant, DatabaseSettings, DbConnection, DebugSettings, DeployServer,
-    DeploySettings, EditorSettings, InterpreterSettings, LanguageServer, LspSettings,
+    AiSettings, AppSettings, Assistant, DatabaseSettings, DbConnection, DebugSettings,
+    DeployServer, DeploySettings, EditorSettings, InterpreterSettings, LanguageServer, LspSettings,
     McpServerSettings, PanelSide, PathMapping, PhpSettings, PluginSettings, ProjectSettings,
     RunConfiguration, RunSettings, Settings, TerminalSettings, ToolchainSettings, UiSettings,
 };
