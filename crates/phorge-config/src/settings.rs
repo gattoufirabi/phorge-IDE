@@ -348,6 +348,8 @@ pub struct RunSettings {
     /// the last one).
     pub configurations: Vec<RunConfiguration>,
     /// Changes to how detected apps run (Apps panel > ⚙).
+    /// Left out when empty: older versions refuse a setting they do not know.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub apps: Vec<AppSettings>,
 }
 
