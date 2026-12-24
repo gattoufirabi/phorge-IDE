@@ -3570,64 +3570,6 @@ fn use_symbol_fallback(ctx: &Context) {
     ctx.set_fonts(fonts);
 }
 
-#[cfg(test)]
-mod glyph_tests {
-    /// Every symbol in a UI string can be drawn (a missing one shows as a box).
-    #[test]
-    fn ui_symbols_are_in_the_fonts() {
-        let ctx = egui::Context::default();
-        super::use_symbol_fallback(&ctx);
-        let _ = ctx.run(egui::RawInput::default(), |_| {});
-        let font = egui::FontId::proportional(13.0);
-        // The check can fail: plain egui fonts lack ▾, ours have it.
-        let plain = egui::Context::default();
-        let _ = plain.run(egui::RawInput::default(), |_| {});
-        assert!(!plain.fonts(|f| f.has_glyph(&font, '▾')));
-        assert!(ctx.fonts(|f| f.has_glyph(&font, '▾')));
-        assert!(!ctx.fonts(|f| f.has_glyph(&font, '⤼')));
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut missing = Vec::new();
-        let mut stack = vec![src];
-        while let Some(dir) = stack.pop() {
-            for e in std::fs::read_dir(&dir).unwrap().flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    stack.push(p);
-                    continue;
-                }
-                if p.extension().is_none_or(|x| x != "rs") {
-                    continue;
-                }
-                for (n, line) in std::fs::read_to_string(&p).unwrap().lines().enumerate() {
-                    if line.trim_start().starts_with("//") {
-                        continue;
-                    }
-                    // Characters inside string literals only.
-                    let mut in_str = false;
-                    let mut prev = ' ';
-                    for c in line.chars() {
-                        if c == '"' && prev != '\\' {
-                            in_str = !in_str;
-                        } else if in_str
-                            && !c.is_ascii()
-                            && c != '\u{fe0f}'
-                            && !ctx.fonts(|f| f.has_glyph(&font, c))
-                        {
-                            missing.push(format!("{c:?} at {}:{}", p.display(), n + 1));
-                        }
-                        prev = c;
-                    }
-                }
-            }
-        }
-        assert!(
-            missing.is_empty(),
-            "glyphs the UI font cannot draw:\n{}",
-            missing.join("\n")
-        );
-    }
-}
-
 impl eframe::App for PhorgeApp {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.poll_config(ctx);
@@ -3920,4 +3862,62 @@ fn open_in_file_manager(dir: &Path) {
         "xdg-open"
     };
     let _ = std::process::Command::new(cmd).arg(dir).spawn();
+}
+
+#[cfg(test)]
+mod glyph_tests {
+    /// Every symbol in a UI string can be drawn (a missing one shows as a box).
+    #[test]
+    fn ui_symbols_are_in_the_fonts() {
+        let ctx = egui::Context::default();
+        super::use_symbol_fallback(&ctx);
+        let _ = ctx.run(egui::RawInput::default(), |_| {});
+        let font = egui::FontId::proportional(13.0);
+        // The check can fail: plain egui fonts lack ▾, ours have it.
+        let plain = egui::Context::default();
+        let _ = plain.run(egui::RawInput::default(), |_| {});
+        assert!(!plain.fonts(|f| f.has_glyph(&font, '▾')));
+        assert!(ctx.fonts(|f| f.has_glyph(&font, '▾')));
+        assert!(!ctx.fonts(|f| f.has_glyph(&font, '⤼')));
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut missing = Vec::new();
+        let mut stack = vec![src];
+        while let Some(dir) = stack.pop() {
+            for e in std::fs::read_dir(&dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                    continue;
+                }
+                if p.extension().is_none_or(|x| x != "rs") {
+                    continue;
+                }
+                for (n, line) in std::fs::read_to_string(&p).unwrap().lines().enumerate() {
+                    if line.trim_start().starts_with("//") {
+                        continue;
+                    }
+                    // Characters inside string literals only.
+                    let mut in_str = false;
+                    let mut prev = ' ';
+                    for c in line.chars() {
+                        if c == '"' && prev != '\\' {
+                            in_str = !in_str;
+                        } else if in_str
+                            && !c.is_ascii()
+                            && c != '\u{fe0f}'
+                            && !ctx.fonts(|f| f.has_glyph(&font, c))
+                        {
+                            missing.push(format!("{c:?} at {}:{}", p.display(), n + 1));
+                        }
+                        prev = c;
+                    }
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "glyphs the UI font cannot draw:\n{}",
+            missing.join("\n")
+        );
+    }
 }
