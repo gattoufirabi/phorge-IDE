@@ -3338,7 +3338,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "phorge"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -3373,7 +3373,7 @@ dependencies = [
 
 [[package]]
 name = "phorge-ai"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anthropic",
  "base64 0.22.1",
@@ -3391,7 +3391,7 @@ dependencies = [
 
 [[package]]
 name = "phorge-config"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "directories",
  "serde",
@@ -3401,7 +3401,7 @@ dependencies = [
 
 [[package]]
 name = "phorge-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ignore",
  "regex",
@@ -3410,7 +3410,7 @@ dependencies = [
 
 [[package]]
 name = "phorge-debug"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
  "crossbeam-channel",
@@ -3419,7 +3419,7 @@ dependencies = [
 
 [[package]]
 name = "phorge-lsp"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "crossbeam-channel",
@@ -3430,7 +3430,7 @@ dependencies = [
 
 [[package]]
 name = "phorge-syntax"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "tree-sitter",
  "tree-sitter-css",
