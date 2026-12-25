@@ -23,6 +23,8 @@ pub struct Terminal {
     size: (u16, u16),
     exited: Arc<AtomicBool>,
     scroll: usize,
+    /// Wheel movement not yet turned into a whole line or notch.
+    wheel: f32,
     pub request_focus: bool,
     /// The widget's id; a second terminal on screen needs its own.
     pub id: Id,
@@ -132,6 +134,7 @@ impl Terminal {
             size: (rows, cols),
             exited,
             scroll: 0,
+            wheel: 0.0,
             request_focus: true,
             id: Self::id(),
         })
@@ -182,9 +185,73 @@ impl Terminal {
         let _ = w.flush();
     }
 
+    /// The mouse wheel, `dy` points over `cell` (row, column). Programs that
+    /// follow the mouse get it (Claude Code scrolls its own conversation),
+    /// other full-screen ones get arrow keys, and shells their history.
+    fn wheel(&mut self, dy: f32, row_h: f32, cell: (u16, u16)) {
+        use vt100::{MouseProtocolEncoding as Encoding, MouseProtocolMode as Mode};
+        let (mouse, encoding, full_screen, app_cursor) = {
+            let p = self.lock();
+            let s = p.screen();
+            (
+                s.mouse_protocol_mode() != Mode::None,
+                s.mouse_protocol_encoding(),
+                s.alternate_screen(),
+                s.application_cursor(),
+            )
+        };
+        // A wheel notch comes as many small moves: keep what is left over.
+        self.wheel += dy;
+        let step = if mouse { 2.0 * row_h } else { row_h };
+        let n = (self.wheel / step).trunc();
+        if n == 0.0 {
+            return;
+        }
+        self.wheel -= n * step;
+        let (up, count) = (n > 0.0, n.abs() as usize);
+        if mouse {
+            let button = if up { 64u8 } else { 65 };
+            let (row, col) = (cell.0 + 1, cell.1 + 1);
+            let one = if encoding == Encoding::Sgr {
+                format!("\x1b[<{button};{col};{row}M").into_bytes()
+            } else {
+                let at = |v: u16| 32 + v.min(95) as u8;
+                vec![0x1b, b'[', b'M', 32 + button, at(col), at(row)]
+            };
+            self.send(&one.repeat(count));
+        } else if full_screen {
+            let one: &[u8] = match (up, app_cursor) {
+                (true, true) => b"\x1bOA",
+                (true, false) => b"\x1b[A",
+                (false, true) => b"\x1bOB",
+                (false, false) => b"\x1b[B",
+            };
+            self.send(&one.repeat(count));
+        } else {
+            let lines = if up {
+                count as isize
+            } else {
+                -(count as isize)
+            };
+            self.scroll = self.scroll.saturating_add_signed(lines).min(SCROLLBACK);
+        }
+    }
+
     /// Types a command line and presses Enter.
     pub fn run_line(&mut self, line: &str) {
         self.send(format!("{line}\r").as_bytes());
+    }
+
+    /// (full screen, follows the mouse, lines of history), for tests.
+    #[cfg(test)]
+    pub fn modes(&self) -> (bool, bool, usize) {
+        let mut p = self.lock();
+        p.screen_mut().set_scrollback(SCROLLBACK);
+        let history = p.screen().scrollback();
+        p.screen_mut().set_scrollback(self.scroll);
+        let s = p.screen();
+        let mouse = s.mouse_protocol_mode() != vt100::MouseProtocolMode::None;
+        (s.alternate_screen(), mouse, history)
     }
 
     /// The text on screen.
@@ -238,10 +305,14 @@ impl Terminal {
             self.handle_input(ui);
         }
         if resp.hovered() {
-            let dy = ui.input(|i| i.smooth_scroll_delta.y);
+            let (dy, at) = ui.input(|i| (i.smooth_scroll_delta.y, i.pointer.hover_pos()));
             if dy != 0.0 {
-                let lines = (dy / row_h).round() as isize;
-                self.scroll = self.scroll.saturating_add_signed(lines).min(SCROLLBACK);
+                let at = at.unwrap_or(rect.min) - rect.min;
+                let cell = (
+                    ((at.y / row_h) as u16).min(rows - 1),
+                    (((at.x - 4.0).max(0.0) / char_w) as u16).min(cols - 1),
+                );
+                self.wheel(dy, row_h, cell);
             }
         }
 
@@ -486,6 +557,66 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
+    }
+
+    fn wait(t: &Terminal, what: &str) {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while !t.text().contains(what) {
+            let text = t.text();
+            assert!(std::time::Instant::now() < end, "no {what:?} in {text:?}");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
+    #[test]
+    fn the_wheel_scrolls_history_in_small_moves() {
+        let line = if cfg!(windows) {
+            "for /L %i in (1,1,80) do @echo line-%i."
+        } else {
+            "for i in $(seq 1 80); do echo line-$i.; done"
+        };
+        let mut t =
+            Terminal::spawn_line(line, &std::env::temp_dir(), &[], egui::Context::default())
+                .expect("spawn");
+        wait(&t, "line-80.");
+        // Moves of a fifth of a line, as a smooth wheel gives them.
+        for _ in 0..50 {
+            t.wheel(3.0, 15.0, (0, 0));
+        }
+        assert_eq!(t.scroll, 10);
+        for _ in 0..25 {
+            t.wheel(-3.0, 15.0, (0, 0));
+        }
+        assert_eq!(t.scroll, 5);
+    }
+
+    /// A full-screen program gets the wheel, through the real
+    /// pseudo-terminal (needs Node).
+    #[test]
+    fn the_wheel_reaches_programs_that_follow_the_mouse() {
+        if !crate::apps::on_path("node") {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("phorge-wheel-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("tui.js"),
+            "process.stdin.setRawMode(true);\n\
+             process.stdout.write('\\x1b[?1049h\\x1b[?1000h\\x1b[?1006hready\\r\\n');\n\
+             process.stdin.on('data', d => process.stdout.write('got ' + JSON.stringify(d.toString()) + '\\r\\n'));\n\
+             setTimeout(() => process.exit(), 30000);\n",
+        )
+        .unwrap();
+        let mut t = Terminal::spawn_line("node tui.js", &dir, &[], egui::Context::default())
+            .expect("spawn");
+        wait(&t, "ready");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        t.wheel(40.0, 15.0, (4, 9));
+        wait(&t, "[<64;10;5M");
+        t.wheel(-40.0, 15.0, (4, 9));
+        wait(&t, "[<65;10;5M");
+        t.kill_tree();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

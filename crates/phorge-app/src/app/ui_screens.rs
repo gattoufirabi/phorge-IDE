@@ -1779,6 +1779,31 @@ fn ai_panel_claude_code() {
         println!("{text}");
         let linked = text.lines().any(|l| l.contains("✔ phorge"));
         ui.check(linked, "Claude Code is connected to the IDE");
+        // The wheel, over a conversation longer than the panel.
+        ui.key(egui::Key::Escape);
+        ui.settle(1.0);
+        for _ in 0..3 {
+            ui.type_text("/context");
+            ui.settle(0.7);
+            ui.key(egui::Key::Enter);
+            ui.settle(5.0);
+        }
+        let modes = ui.app.ai.terminal.as_ref().map(|t| t.1.modes());
+        println!("full screen, mouse, history: {modes:?}");
+        let before = screen(&ui).unwrap_or_default();
+        ui.shot("claude-3-bottom");
+        ui.run(vec![Event::PointerMoved(Pos2::new(1000.0, 400.0))]);
+        for _ in 0..5 {
+            ui.run(vec![Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: vec2(0.0, 1.0),
+                modifiers: Default::default(),
+            }]);
+            ui.settle(0.4);
+        }
+        ui.shot("claude-4-scrolled");
+        let after = screen(&ui).unwrap_or_default();
+        ui.check(before != after, "the wheel scrolls the conversation");
     }
     println!("{} problems: {:#?}", ui.problems.len(), ui.problems);
     assert!(ui.problems.is_empty());
