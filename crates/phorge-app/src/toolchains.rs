@@ -73,7 +73,7 @@ pub fn isolate_php_ini(cmd: &mut Command, exe: &str) {
 /// Whether none of the scan dirs lies in the PHP's own install folder.
 /// Bare commands (`php`) and Scoop shims are left alone: they are the
 /// install the variable was set for, or unknown.
-fn scan_dir_is_foreign(scan: &std::ffi::OsStr, exe: &Path) -> bool {
+pub fn scan_dir_is_foreign(scan: &std::ffi::OsStr, exe: &Path) -> bool {
     let Some(dir) = exe.parent().filter(|d| !d.as_os_str().is_empty()) else {
         return false;
     };

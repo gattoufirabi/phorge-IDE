@@ -155,7 +155,7 @@ pub fn run_tests(
     ]);
     let mut env = opts.env.clone();
     if opts.interp.is_local()
-        && let Some((k, v)) = crate::apps::php_env(&root)
+        && let Some((k, v)) = crate::apps::php_env(&root, php)
     {
         env.push((k, v.to_string_lossy().into_owned()));
     }
@@ -576,7 +576,9 @@ pub fn run_composer(
     )));
     thread::spawn(move || {
         let mut cmd = interp.command(&program, &args, &root, &[], &php);
-        cmd.envs(crate::apps::php_env(&root));
+        if interp.is_local() {
+            cmd.envs(crate::apps::php_env(&root, &php));
+        }
         cmd.stdin(Stdio::null());
         no_window(&mut cmd);
         let out = tx.clone();

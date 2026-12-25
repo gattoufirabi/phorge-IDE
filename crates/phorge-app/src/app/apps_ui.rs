@@ -355,7 +355,13 @@ impl PhorgeApp {
         let mut env: Vec<(String, std::ffi::OsString)> = vec![("BROWSER".into(), "none".into())];
         env.extend(self.tool_path_env().map(|p| ("PATH".to_owned(), p)));
         env.extend(port.map(|p| ("PORT".to_owned(), p.to_string().into())));
-        env.extend(apps::php_env(&r.dir));
+        // The Symfony CLI picks its own PHP, from the PATH.
+        let php = if r.launch == Launch::Symfony && self.apps.tools.symfony_cli {
+            "php"
+        } else {
+            &self.apps.tools.php
+        };
+        env.extend(apps::php_env(&r.dir, php));
         if let Some(a) = self.app_settings(&r.id) {
             env.extend(
                 tasks::parse_env(&a.env)

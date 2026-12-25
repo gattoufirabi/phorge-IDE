@@ -724,22 +724,54 @@ pub fn missing_deps(r: &Runnable, root: &Path, composer: &str) -> Option<String>
 }
 
 /// PHP settings kept with an app: a `.php/` folder of `.ini` files (extra
-/// extensions, for example) is read on top of the usual php.ini.
-pub fn php_env(dir: &Path) -> Option<(String, OsString)> {
+/// extensions, for example) is read on top of the usual php.ini. `php` is
+/// the PHP that will read them: another PHP's ini files are left out.
+pub fn php_env(dir: &Path, php: &str) -> Option<(String, OsString)> {
+    let key = "PHP_INI_SCAN_DIR";
+    let scan = std::env::var_os(key);
+    let foreign = scan
+        .as_deref()
+        .is_some_and(|s| crate::toolchains::scan_dir_is_foreign(s, Path::new(php)));
     let ini = dir.join(".php");
     let any = std::fs::read_dir(&ini)
-        .ok()?
+        .into_iter()
+        .flatten()
         .flatten()
         .any(|e| e.path().extension().is_some_and(|x| x == "ini"));
     if !any {
-        return None;
+        return foreign.then(|| (key.into(), OsString::new()));
     }
-    let key = "PHP_INI_SCAN_DIR";
     // An empty entry stands for the folder PHP was built with.
-    let mut v = std::env::var_os(key).unwrap_or_default();
+    let mut v = scan.filter(|_| !foreign).unwrap_or_default();
+    if v.is_empty()
+        && let Some(d) = ext_dir_ini(Path::new(php))
+    {
+        v.push(d);
+    }
     v.push(if cfg!(windows) { ";" } else { ":" });
     v.push(ini);
     Some((key.into(), v))
+}
+
+/// Windows builds of PHP look for extensions in `C:\php\ext` until a
+/// php.ini says otherwise. For one without php.ini: a folder with an ini
+/// file that points to the `ext` folder next to it.
+fn ext_dir_ini(php: &Path) -> Option<PathBuf> {
+    use std::hash::{Hash, Hasher};
+    let home = php.parent().filter(|d| !d.as_os_str().is_empty())?;
+    let ext = home.join("ext");
+    if !cfg!(windows) || !ext.is_dir() || home.join("php.ini").is_file() {
+        return None;
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    ext.hash(&mut h);
+    let dir = std::env::temp_dir()
+        .join("phorge-php")
+        .join(format!("{:x}", h.finish()));
+    std::fs::create_dir_all(&dir).ok()?;
+    let text = format!("extension_dir=\"{}\"\n", ext.display());
+    std::fs::write(dir.join("extension_dir.ini"), text).ok()?;
+    Some(dir)
 }
 
 /// Whether a program is on the PATH.
@@ -1004,16 +1036,29 @@ mod tests {
         assert_eq!(port_in("next dev -p 3005"), Some(3005));
         assert_eq!(port_in("PORT=81 node x"), Some(81));
         assert_eq!(dockerfile_port("EXPOSE 80\nEXPOSE 9000/tcp"), Some(9000));
-        assert!(php_env(&root).is_none());
+        assert!(php_env(&root, "php").is_none());
         std::fs::create_dir_all(root.join(".php")).unwrap();
         std::fs::write(root.join(".php/x.ini"), "").unwrap();
         assert!(
-            php_env(&root)
+            php_env(&root, "php")
                 .unwrap()
                 .1
                 .to_string_lossy()
                 .ends_with(".php")
         );
+
+        // A PHP without php.ini is told where its own extensions are.
+        std::fs::create_dir_all(root.join("php84/ext")).unwrap();
+        let exe = root.join("php84").join("php.exe");
+        let dir = ext_dir_ini(&exe);
+        assert_eq!(dir.is_some(), cfg!(windows));
+        if let Some(d) = dir {
+            let ini = read(&d.join("extension_dir.ini"));
+            assert!(ini.contains("php84\\ext"), "{ini}");
+            std::fs::write(root.join("php84/php.ini"), "").unwrap();
+            assert!(ext_dir_ini(&exe).is_none());
+            let _ = std::fs::remove_dir_all(d);
+        }
 
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let p = l.local_addr().unwrap().port();

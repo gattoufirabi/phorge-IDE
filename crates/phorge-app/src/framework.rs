@@ -696,7 +696,11 @@ fn console_cmd(
     let mut all = vec![script.display().to_string()];
     all.extend(args.iter().map(|a| (*a).to_owned()));
     let mut cmd = interp.command(php, &all, root, &[], php);
-    cmd.envs(crate::apps::php_env(root));
+    if interp.is_local() {
+        cmd.envs(crate::apps::php_env(root, php));
+        // Messages without colours, on lines wide enough not to be cut.
+        cmd.env("NO_COLOR", "1").env("COLUMNS", "500");
+    }
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -707,14 +711,53 @@ fn console_cmd(
         Ok(stdout)
     } else {
         let err = String::from_utf8_lossy(&out.stderr);
-        let msg = err
-            .lines()
-            .chain(stdout.lines())
-            .map(str::trim)
-            .find(|l| !l.is_empty())
-            .unwrap_or("failed");
-        Err(format!("{} failed: {msg}", fw.console()))
+        Err(format!(
+            "{} failed: {}",
+            fw.console(),
+            console_error(&err, &stdout)
+        ))
     }
+}
+
+/// The reason in a failed console command's output, on one line, with what
+/// to do about the usual ones.
+fn console_error(stderr: &str, stdout: &str) -> String {
+    static ANSI: std::sync::LazyLock<Option<regex::Regex>> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]").ok());
+    let text = format!("{stderr}\n{stdout}");
+    let text = match &*ANSI {
+        Some(re) => re.replace_all(&text, "").into_owned(),
+        None => text,
+    };
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .filter(|l| !l.contains("PHP Startup:") && !l.starts_with("PHP Warning:"))
+        .collect();
+    // Symfony and Laravel: "In File.php line 12:", then the message.
+    let is_place = |l: &str| l.starts_with("In ") && l.contains(" line ") && l.ends_with(':');
+    let msg = match lines.iter().position(|l| is_place(l)) {
+        Some(i) => lines[i + 1..]
+            .iter()
+            .take_while(|l| !is_place(l))
+            .take(4)
+            .copied()
+            .collect::<Vec<_>>()
+            .join(" "),
+        None => lines.first().copied().unwrap_or_default().to_owned(),
+    };
+    if msg.is_empty() {
+        return "no message".into();
+    }
+    let hint = if msg.contains("could not find driver") {
+        "\nThis PHP has no driver for the project's database: enable it in Languages & Drivers, or pick another PHP in the status bar."
+    } else if msg.contains("onnection refused") || msg.contains("[08006]") {
+        "\nThe project's database is not running: start it (Apps panel, if Docker Compose runs it), then press ⟳."
+    } else {
+        ""
+    };
+    format!("{msg}{hint}")
 }
 
 pub fn load_routes(
@@ -1124,6 +1167,27 @@ mod tests {
         ]);
         assert_eq!(detect(&wp), Some(Framework::WordPress));
         let _ = std::fs::remove_dir_all(&wp);
+    }
+
+    #[test]
+    fn console_errors_say_why() {
+        let err = "PHP Warning:  PHP Startup: Unable to load 'x'\n\n\u{1b}[33mIn ExceptionConverter.php line 89:\u{1b}[39m\n\u{1b}[37;41m    \u{1b}[39;49m\n\u{1b}[37;41m  An exception occurred in the driver: could not find driver  \u{1b}[39;49m\n\nIn Exception.php line 24:\n  could not find driver\n";
+        let m = console_error(err, "");
+        assert!(
+            m.starts_with("An exception occurred in the driver: could not find driver\n"),
+            "{m:?}"
+        );
+        assert!(m.contains("Languages & Drivers"));
+        let m = console_error(
+            "In A.php line 1:\n  SQLSTATE[08006] Connection refused\n  Is it on?\n",
+            "",
+        );
+        assert!(m.starts_with("SQLSTATE[08006] Connection refused Is it on?\n"));
+        assert_eq!(
+            console_error("", "Could not open input file\nx"),
+            "Could not open input file"
+        );
+        assert_eq!(console_error("", ""), "no message");
     }
 
     #[test]

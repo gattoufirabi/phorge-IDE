@@ -2183,6 +2183,21 @@ fn several_apps() {
         ui.settle(1.0);
         ui.shot("apps-7-real");
         ui.check(ui.app.apps.running.is_empty(), "nothing was started there");
+        // Its console, read with the PHP given (the panel's own queries).
+        if let Some(php) = std::env::var_os("PHORGE_PHP") {
+            ui.app.settings.php.executable = php.to_string_lossy().into_owned();
+            let dir = ui.app.apps.found.modules.iter();
+            let dir = dir.filter(|m| m.framework.is_some()).map(|m| m.dir.clone());
+            if let Some(d) = dir.collect::<Vec<_>>().first() {
+                ui.app.select_framework(d);
+            }
+            ui.app.bottom_tab = crate::panels::BottomTab::Framework;
+            ui.settle(15.0);
+            ui.shot("apps-9-real-routes");
+            ui.click("bin/console commands");
+            ui.settle(15.0);
+            ui.shot("apps-10-real-commands");
+        }
     }
     println!("\n==== several apps: {} problem(s) ====", ui.problems.len());
     for p in &ui.problems {
