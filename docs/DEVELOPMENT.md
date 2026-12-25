@@ -27,13 +27,15 @@ because they take a few minutes:
 PHORGE_CONFIG_DIR=/tmp/phorge-ui cargo test -p phorge ui_screens::ui_screens -- --ignored --nocapture
 PHORGE_CONFIG_DIR=/tmp/phorge-ai cargo test -p phorge ai_panel_chat -- --ignored --nocapture
 PHORGE_CONFIG_DIR=/tmp/phorge-img cargo test -p phorge image_support -- --ignored --nocapture
+PHORGE_CONFIG_DIR=/tmp/phorge-apps cargo test -p phorge several_apps -- --ignored --nocapture
 PHORGE_CONFIG_DIR=/tmp/phorge-ui cargo test -p phorge ui_tour -- --ignored --nocapture
 ```
 
 `ui_screens` walks the main screens and saves PNG screenshots to `$PHORGE_CONFIG_DIR/shots`. `ui_tour` runs every
 command from the palette and reports any that fail or panic. `ai_panel_chat` drives the AI panel
-against a local stand-in for the OpenAI API, and `image_support` the image viewer, previews and attachments; give each
-its own folder. They print `N problem(s)` at the end.
+against a local stand-in for the OpenAI API, and `image_support` the image viewer, previews and attachments. `several_apps`
+starts and stops the apps of a made-up project (`PHORGE_LOOK_AT=<folder>` also looks at a real one, without starting
+anything). Give each its own folder. They print `N problem(s)` at the end.
 
 ## Workspace
 
@@ -87,7 +89,7 @@ On GitHub, `.github/workflows/ci.yml` runs fmt, clippy (`-D warnings`) and the t
 push and pull request. To publish a version, raise `version` in `Cargo.toml`, commit, then push a matching tag:
 
 ```sh
-git tag -a v0.4.0 -m "Phorge 0.4.0" && git push origin v0.4.0
+git tag -a v0.5.0 -m "Phorge 0.5.0" && git push origin v0.5.0
 ```
 
 `.github/workflows/release.yml` then builds the Windows installer and zip and the Linux `.deb`, AppImage and tarball,
